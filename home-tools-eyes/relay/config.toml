@@ -1,0 +1,39 @@
+# Eyes' private relay. It is not listed in public relay directories.
+# The chat only publishes gift wraps (kind 1059). The seal (kind 13) and the
+# message (kind 14) are inside that wrap, so the relay never sees them.
+
+[info]
+relay_url = "ws://localhost/relay"
+name = "Eyes"
+description = "Private relay for Eyes. Not a public relay."
+
+[database]
+data_directory = "/app/db"
+
+[network]
+address = "0.0.0.0"
+port = 8080
+
+[options]
+# Gift wraps are dated in the past on purpose. Reject only clocks set far ahead.
+reject_future_seconds = 1800
+
+[limits]
+messages_per_sec = 10
+subscriptions_per_min = 30
+# A sealed chat message is a few kilobytes. Refuse anything bigger.
+max_event_bytes = 65536
+max_ws_message_bytes = 131072
+max_ws_frame_bytes = 131072
+event_kind_allowlist = [
+  1059,
+]
+
+[authorization]
+nip42_auth = false
+
+[verified_users]
+mode = "disabled"
+
+[pay_to_relay]
+enabled = false

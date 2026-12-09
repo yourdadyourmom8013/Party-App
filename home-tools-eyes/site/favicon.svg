@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Eyes">
+  <rect width="64" height="64" rx="14" fill="#1a2422"/>
+  <path d="M8 32c8-12 16-16 24-16s16 4 24 16c-8 12-16 16-24 16S16 44 8 32z" fill="#f4efe6"/>
+  <circle cx="33" cy="32" r="9" fill="#c4a15a"/>
+  <circle cx="33" cy="32" r="4.2" fill="#141210"/>
+  <circle cx="30.2" cy="29.4" r="1.5" fill="#fffaf2"/>
+</svg>

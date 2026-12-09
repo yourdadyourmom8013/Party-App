@@ -1,0 +1,31 @@
+manifestVersion: 1
+id: home-tools-eyes
+storage:
+  dataRoot: data
+category: social
+name: Eyes
+version: "1.0.0"
+tagline: A private two-person chat with a YouTube watch party
+description: >-
+  You Are the Eyes of the World ("Eyes") is a private chat for two people with a YouTube video you can watch at the
+  same time. Messages are sealed on each phone before they leave. This app only hands out the pages and keeps a small
+  private relay of its own. It never sees keys or readable messages.
+
+
+  Open it on each iPhone from your private Tailscale address (give it one with Tailscale Serve), then use Share >
+  Add to Home Screen. Do not open it over plain http on your home network; the phone needs a secure address.
+developer: Justin
+website: ""
+dependencies: []
+repo: https://github.com/thaweez/Party-App
+support: https://github.com/thaweez/Party-App/issues
+icon: https://raw.githubusercontent.com/thaweez/Party-App/main/home-tools-eyes/icon.png
+gallery: []
+port: 8791
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+releaseNotes: >-
+  First version.
+submitter: Justin
+submission: https://github.com/thaweez/Party-App
