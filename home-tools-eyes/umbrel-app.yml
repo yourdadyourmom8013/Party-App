@@ -17,9 +17,9 @@ description: >-
 developer: Justin
 website: ""
 dependencies: []
-repo: https://github.com/thaweez/Party-App
-support: https://github.com/thaweez/Party-App/issues
-icon: https://raw.githubusercontent.com/thaweez/Party-App/main/home-tools-eyes/icon.png
+repo: https://github.com/yourdadyourmom8013/Party-App
+support: https://github.com/yourdadyourmom8013/Party-App/issues
+icon: https://raw.githubusercontent.com/yourdadyourmom8013/Party-App/main/home-tools-eyes/icon.png
 gallery: []
 port: 8791
 path: ""
@@ -28,4 +28,4 @@ defaultPassword: ""
 releaseNotes: >-
   First version.
 submitter: Justin
-submission: https://github.com/thaweez/Party-App
+submission: https://github.com/yourdadyourmom8013/Party-App
