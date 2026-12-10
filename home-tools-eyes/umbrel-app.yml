@@ -4,12 +4,13 @@ storage:
   dataRoot: data
 category: social
 name: Eyes
-version: "1.0.0"
+version: "1.1.0"
 tagline: A private two-person chat with a YouTube watch party
 description: >-
   You Are the Eyes of the World ("Eyes") is a private chat for two people with a YouTube video you can watch at the
   same time. Messages are sealed on each phone before they leave. This app only hands out the pages and keeps a small
-  private relay of its own. It never sees keys or readable messages.
+  private relay of its own, plus a small notification helper that asks Apple to wake a phone ("new message from
+  ..."). It never sees keys or readable messages.
 
 
   Open it on each iPhone from your private Tailscale address (give it one with Tailscale Serve), then use Share >
@@ -26,6 +27,8 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  First version.
+  Notifications on your iPhone when your friend writes, starts a video, or calls (they never show the message).
+  Read receipts. Video chat between the two phones while you watch. After updating, open Eyes from the Home
+  Screen icon and tap "Turn on notifications" in Settings.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App

@@ -1,5 +1,11 @@
 version: "3.7"
 
+# Eyes 1.1.0. The website, nginx settings, relay settings and the notification
+# helper live in the "hooks/eyes-files" folder because Umbrel's Update button
+# only refreshes docker-compose.yml, umbrel-app.yml and the hooks folder.
+# Nothing in hooks/eyes-files is a hook script; Umbrel only runs files named
+# like pre-start or post-update that are executable.
+
 services:
   app_proxy:
     environment:
@@ -8,18 +14,19 @@ services:
       APP_PORT: 80
 
   web:
-    # Stock nginx. The website files come from the "site" folder next to this file.
+    # Stock nginx. The website files come from hooks/eyes-files/site.
     image: nginx:1.30.8-alpine3.24@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
     restart: on-failure
     depends_on:
       - relay
+      - push
     # Loopback only. Tailscale Serve points at this. It is not reachable from the home network.
     ports:
       - "127.0.0.1:8790:80"
     volumes:
-      - ${APP_DATA_DIR}/site:/usr/share/nginx/html:ro
-      - ${APP_DATA_DIR}/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
-      - ${APP_DATA_DIR}/nginx/security-headers.conf:/etc/nginx/security-headers.conf:ro
+      - ${APP_DATA_DIR}/hooks/eyes-files/site:/usr/share/nginx/html:ro
+      - ${APP_DATA_DIR}/hooks/eyes-files/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${APP_DATA_DIR}/hooks/eyes-files/nginx/security-headers.conf:/etc/nginx/security-headers.conf:ro
 
   relay:
     # Eyes' own copy of nostr-rs-relay 0.10.0 (the multi-arch build Umbrel publishes).
@@ -28,5 +35,29 @@ services:
     user: "1000:1000"
     restart: on-failure
     volumes:
-      - ${APP_DATA_DIR}/relay/config.toml:/app/config.toml:ro
+      - ${APP_DATA_DIR}/hooks/eyes-files/relay/config.toml:/app/config.toml:ro
       - ${APP_DATA_DIR}/data/relay-db:/app/db
+
+  push:
+    # Notification helper: stock Node.js running one file from hooks/eyes-files/push.
+    # Not published on any host port. It only sends outbound pushes (Apple's push service).
+    # Starts as root just long enough to hand its data folder to uid 1000, then drops to 1000.
+    image: node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
+    restart: on-failure
+    command: ["node", "/app/push-server.mjs"]
+    environment:
+      EYES_PUSH_DATA: /data
+      EYES_PUSH_PORT: "8090"
+      EYES_PUSH_RUN_AS: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${APP_DATA_DIR}/hooks/eyes-files/push:/app:ro
+      - ${APP_DATA_DIR}/data/push:/data

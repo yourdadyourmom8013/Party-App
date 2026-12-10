@@ -1,0 +1,97 @@
+/* Generated. Caches the app pages only — not YouTube, not relays, not messages.
+   Also shows notifications. A push only says "message", "video" or "call" and who it is from;
+   the name comes from this phone, and message text is never in a notification. */
+const CACHE = "eyes-shell-19971cdcc445";
+const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-CoEqeqei.css","./assets/index-D7poWRpD.js"];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await Promise.all(SHELL.map(async (path) => {
+      try {
+        const response = await fetch(new URL(path, self.location), { cache: 'reload' });
+        if (response.ok) await cache.put(new URL(path, self.location), response);
+      } catch {
+        /* one missing file should not stop the app from opening online */
+      }
+    }));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', (event) => {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  let url;
+  try { url = new URL(request.url); } catch { return; }
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.endsWith('/sw.js')) return;
+  if (url.pathname.includes('/push/') || url.pathname.includes('/relay')) return;
+  event.respondWith((async () => {
+    const cached = await caches.match(request, { ignoreSearch: true });
+    if (cached) return cached;
+    if (request.mode === 'navigate') {
+      const index = await caches.match(new URL('./index.html', self.registration.scope), { ignoreSearch: true });
+      if (index) return index;
+    }
+    return fetch(request);
+  })());
+});
+
+function friendName(pubkey) {
+  return new Promise((resolve) => {
+    if (!pubkey || typeof pubkey !== 'string') { resolve(''); return; }
+    let open;
+    try { open = indexedDB.open('eyes-sw', 1); } catch { resolve(''); return; }
+    open.onupgradeneeded = () => open.result.createObjectStore('names');
+    open.onerror = () => resolve('');
+    open.onsuccess = () => {
+      const db = open.result;
+      try {
+        const get = db.transaction('names', 'readonly').objectStore('names').get(pubkey);
+        get.onsuccess = () => { db.close(); resolve(typeof get.result === 'string' ? get.result : ''); };
+        get.onerror = () => { db.close(); resolve(''); };
+      } catch { db.close(); resolve(''); }
+    };
+  });
+}
+
+self.addEventListener('push', (event) => {
+  event.waitUntil((async () => {
+    let note = {};
+    try { note = event.data ? event.data.json() : {}; } catch { note = {}; }
+    const name = (await friendName(note.f)) || 'Your friend';
+    const type = note.t === 'video' || note.t === 'call' ? note.t : 'message';
+    const body = type === 'video' ? name + ' started a video'
+      : type === 'call' ? name + ' wants to video chat'
+      : 'New message from ' + name;
+    try { if (self.navigator.setAppBadge) await self.navigator.setAppBadge(1); } catch { /* not supported */ }
+    await self.registration.showNotification('Eyes', {
+      body,
+      tag: 'eyes-' + type + '-' + String(note.f || '').slice(0, 16),
+      renotify: true,
+      icon: './icons/icon-192.png',
+      badge: './icons/icon-192.png',
+      data: { type },
+    });
+  })());
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      if ('focus' in client) return client.focus();
+    }
+    return self.clients.openWindow(self.registration.scope);
+  })());
+});
