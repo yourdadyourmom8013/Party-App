@@ -1981,12 +1981,12 @@ function cleanSubscription(value, testHosts) {
 function emptyState() {
   return { v: 1, subs: {} };
 }
-function addSubscription(state, recipient, subscription, allow, now = Date.now()) {
+function addSubscription(state, recipient, subscription, allow, now = Date.now(), { suppressWhenOpen = false } = {}) {
   const senders = [...new Set((allow || []).filter((key) => HEX64.test(key) && key !== recipient))].slice(0, 8);
   if (!senders.length) return { ok: false, error: "add your friend first" };
   if (!state.subs[recipient] && Object.keys(state.subs).length >= MAX_KEYS) return { ok: false, error: "too many people" };
   const list = (state.subs[recipient] || []).filter((item) => item.endpoint !== subscription.endpoint);
-  list.push({ ...subscription, allow: senders, added: now });
+  list.push({ ...subscription, allow: senders, added: now, suppress: Boolean(suppressWhenOpen) });
   while (list.length > MAX_SUBS_PER_KEY) list.shift();
   state.subs[recipient] = list;
   return { ok: true };
@@ -1997,6 +1997,9 @@ function removeSubscription(state, recipient, endpoint) {
   if (next.length) state.subs[recipient] = next;
   else delete state.subs[recipient];
   return list.length - next.length;
+}
+function canNotify(state, friend, sender) {
+  return (state.subs[friend] || []).some((item) => item.allow.includes(sender));
 }
 function createGate() {
   const presence = /* @__PURE__ */ new Map();
@@ -2016,12 +2019,14 @@ function createGate() {
       if (!HEX64.test(to || "") || to === from) return { send: false, reason: "bad recipient" };
       const targets = (state.subs[to] || []).filter((item) => item.allow.includes(from));
       if (!targets.length) return { send: false, reason: "not subscribed" };
-      if (type !== "call" && this.isLooking(to, from, now)) return { send: false, reason: "already looking" };
+      const looking = type !== "call" && this.isLooking(to, from, now);
+      const wanted = targets.filter((item) => !(item.suppress && looking));
+      if (!wanted.length) return { send: false, reason: "already looking" };
       const key = `${to}|${from}|${type}`;
       if (now - (last.get(key) || 0) < THROTTLE_MS[type]) return { send: false, reason: "throttled" };
       last.set(key, now);
       if (last.size > 500) last.delete(last.keys().next().value);
-      return { send: true, targets, payload: { t: type, f: from, at: now } };
+      return { send: true, targets: wanted, payload: { t: type, f: from, at: now } };
     }
   };
 }
@@ -2079,6 +2084,8 @@ function startPushServer({
   if (!state || state.v !== 1 || typeof state.subs !== "object") state = emptyState();
   const gate = createGate();
   const replay = /* @__PURE__ */ new Map();
+  const lastResult = /* @__PURE__ */ new Map();
+  const testSent = /* @__PURE__ */ new Map();
   function reply(res, status, value) {
     const text = JSON.stringify(value);
     res.writeHead(status, {
@@ -2108,6 +2115,7 @@ function startPushServer({
         fetchImpl,
         ttl: plan.payload.t === "message" ? 86400 : 600
       });
+      if (plan.recipient) lastResult.set(plan.recipient, { status, at: Date.now(), type: plan.payload.t });
       if (status >= 200 && status < 300) sent += 1;
       else if (status === 404 || status === 410) {
         for (const [who, list] of Object.entries(state.subs)) {
@@ -2139,7 +2147,7 @@ function startPushServer({
         reply(res, 404, { error: "not found" });
         return;
       }
-      if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence"].includes(path)) {
+      if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status"].includes(path)) {
         reply(res, 404, { error: "not found" });
         return;
       }
@@ -2167,7 +2175,7 @@ function startPushServer({
           reply(res, 400, { error: "that notification address is not one Eyes uses" });
           return;
         }
-        const result = addSubscription(state, me, subscription, input.allow);
+        const result = addSubscription(state, me, subscription, input.allow, Date.now(), { suppressWhenOpen: input.suppressWhenOpen === true });
         if (!result.ok) {
           reply(res, 400, { error: result.error });
           return;
@@ -2187,11 +2195,42 @@ function startPushServer({
         reply(res, 200, { ok: true });
         return;
       }
+      if (path === "/push/status") {
+        const mine = state.subs[me] || [];
+        const friend = typeof input.friend === "string" ? input.friend : "";
+        const last = lastResult.get(me) || null;
+        reply(res, 200, {
+          ok: true,
+          devices: mine.length,
+          friendAllowed: Boolean(friend) && mine.some((item) => item.allow.includes(friend)),
+          suppressWhenOpen: mine.some((item) => item.suppress),
+          friendCanBeNotified: /^[0-9a-f]{64}$/.test(friend) ? canNotify(state, friend, me) : false,
+          last: last && { status: last.status, at: last.at, type: last.type }
+        });
+        return;
+      }
+      if (path === "/push/test") {
+        const now = Date.now();
+        if (now - (testSent.get(me) || 0) < 4e3) {
+          reply(res, 200, { ok: true, sent: 0, reason: "throttled" });
+          return;
+        }
+        testSent.set(me, now);
+        const targets = state.subs[me] || [];
+        if (!targets.length) {
+          reply(res, 200, { ok: true, sent: 0, reason: "not subscribed" });
+          return;
+        }
+        const sent2 = await deliver({ targets, recipient: me, payload: { t: "test", f: me, at: now } });
+        reply(res, 200, { ok: true, sent: sent2, last: lastResult.get(me) || null });
+        return;
+      }
       const plan = gate.plan(state, { from: me, to: input.to, type: input.type });
       if (!plan.send) {
         reply(res, 200, { ok: true, sent: 0, reason: plan.reason });
         return;
       }
+      plan.recipient = input.to;
       const sent = await deliver(plan);
       reply(res, 200, { ok: true, sent });
     } catch (error) {

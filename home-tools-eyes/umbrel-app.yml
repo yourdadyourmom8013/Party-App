@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Eyes
-version: "1.1.0"
+version: "1.1.2"
 tagline: A private two-person chat with a YouTube watch party
 description: >-
   You Are the Eyes of the World ("Eyes") is a private chat for two people with a YouTube video you can watch at the
@@ -27,8 +27,9 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Notifications on your iPhone when your friend writes, starts a video, or calls (they never show the message).
-  Read receipts. Video chat between the two phones while you watch. After updating, open Eyes from the Home
-  Screen icon and tap "Turn on notifications" in Settings.
+  Fixes the keyboard covering the message box on iPhone. Clear on/off notification status in Settings, a
+  "Turn on notifications" button, a "Send me a test notification" button, and a warning when Eyes is opened in
+  Safari instead of the Home Screen icon. Notifications now arrive even while Eyes is open (switchable in
+  Settings). After updating, open Eyes from the Home Screen icon, go to Settings and tap "Turn on notifications".
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App
