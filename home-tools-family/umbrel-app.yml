@@ -4,18 +4,20 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.1.0"
-tagline: Private family app (test version with its safety net)
+version: "0.2.0"
+tagline: Private family chat and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
-  reached only through Tailscale. This first version is the safety net only: a small test board, nightly
-  checked copies of the database (kept, never deleted), automatic restarts (at most 3 an hour), a status page,
-  and a local AI (using your Umbrel's Ollama app, nothing sent to the internet) that explains problems in plain
-  English. Anything bigger than a restart waits for the owner's approval.
+  reached only through Tailscale. Version 0.2 has sign-in with one-time codes (no passwords), family chat
+  with pictures, a shared grocery list and a Today screen, and works on a phone's Home Screen even with a weak
+  connection. Underneath is the safety net: nightly checked copies of the database (kept, never deleted),
+  automatic restarts (at most 3 an hour), a status page, and a local AI (using your Umbrel's Ollama app,
+  nothing sent to the internet) that explains problems in plain English. Anything bigger than a restart waits
+  for the owner's approval.
 
 
   Phone address: give it one with Tailscale Serve (https, its own port), then Share > Add to Home Screen.
-  The Open button here leads to the owner page (set the approval PIN, approve repairs).
+  The Open button here leads to the owner page (make sign-in codes, set the approval PIN, approve repairs).
 developer: Justin
 website: ""
 dependencies:
@@ -29,6 +31,9 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  First test version: safety net, status page, approvals and local AI explainer.
+  0.2.0: family chat (text and pictures), shared grocery list, Today screen, sign-in with one-time codes
+  made on the owner page. The old public test board is retired (its notes are kept in the database).
+  Before changing anything, the app saves a checked copy of the database. The app's code now lives in
+  hooks/family-files so future updates deliver new code.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App

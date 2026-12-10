@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Family">
+<meta name="theme-color" content="#1f7a35">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+<title>Family</title>
+</head>
+<body>
+<div class="app">
+  <header class="top"><h1 id="title">Today</h1><button class="link" id="mebtn">Me</button></header>
+  <div id="banner" class="banner hidden" role="status"></div>
+  <section id="v-today" class="view"><div class="wrap" id="today"><p class="small">Loading…</p></div></section>
+  <section id="v-chat" class="view hidden">
+    <div class="chat">
+      <div class="msgs" id="msgs"><p class="small" id="older-wrap"><button class="link" id="older">Show earlier messages</button></p><div id="msglist"></div></div>
+      <form class="composer" id="composer">
+        <button type="button" id="photo" title="Add a picture" aria-label="Add a picture">📷</button>
+        <input type="file" id="file" accept="image/*" class="hidden">
+        <textarea id="text" rows="1" placeholder="Message" maxlength="4000"></textarea>
+        <button class="primary" type="submit" id="send">Send</button>
+      </form>
+    </div>
+  </section>
+  <section id="v-grocery" class="view hidden">
+    <div class="wrap">
+      <form class="add" id="addform">
+        <input type="text" id="additem" placeholder="Add milk, eggs, bread…" autocomplete="off" enterkeyhint="done">
+        <button class="primary" type="submit">Add</button>
+      </form>
+      <div id="glist"></div>
+      <div id="gdone"></div>
+    </div>
+  </section>
+  <nav class="tabs">
+    <button data-tab="today" class="on">Today</button>
+    <button data-tab="chat">Chat</button>
+    <button data-tab="grocery">Groceries</button>
+  </nav>
+</div>
+<div class="sheet hidden" id="sheet"><div class="panel" id="panel"></div></div>
+<script src="/app.js"></script>
+</body>
+</html>

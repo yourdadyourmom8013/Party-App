@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Family">
+<meta name="theme-color" content="#1f7a35">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+<title>Family: sign in</title>
+</head>
+<body>
+<main class="wrap">
+  <h1>Family</h1>
+  <div id="signedin" class="card hidden">
+    <h2>You're signed in</h2>
+    <p><a href="/">Open the Family app</a></p>
+  </div>
+  <form id="form" class="card">
+    <h2>Sign in with your code</h2>
+    <p class="small">Justin gives each person a one-time code. It works once and expires after a few days. No password needed.</p>
+    <input id="code" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABCDE-FGHJK" maxlength="16">
+    <p><button class="primary" id="go" type="submit">Sign in</button></p>
+    <p id="msg" role="status"></p>
+  </form>
+  <div class="card">
+    <h2>On an iPhone</h2>
+    <ol>
+      <li>Before signing in, tap the Share button, then <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+      <li>Open <b>Family</b> from the new icon on your Home Screen.</li>
+      <li>Type your code there and tap <b>Sign in</b>. You stay signed in on that icon.</li>
+    </ol>
+    <p class="small">Already signed in here in Safari but the icon asks for a code? Ask Justin for a new code and type it in the icon.</p>
+  </div>
+  <p class="small"><a href="/status/">Status page</a></p>
+</main>
+<script src="/login.js"></script>
+</body>
+</html>

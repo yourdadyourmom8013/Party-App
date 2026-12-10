@@ -1,7 +1,10 @@
 version: "3.7"
 
-# Home Tools "Family" app, Phase 1: the safety net (watchdog + snapshots + status page + approvals)
-# around a small stand-in app, plus a local-only AI explainer that uses the Umbrel's own Ollama app.
+# Home Tools "Family" app, version 0.2.0 (Phase 2): family chat, grocery list and Today screen, all behind
+# sign-in, on the Phase 1 safety net (watchdog + snapshots + status page + approvals) and the local-only AI
+# explainer that uses the Umbrel's own Ollama app.
+# The app's code lives in hooks/family-files/ because Umbrel's Update button re-copies only this file,
+# umbrel-app.yml and the hooks/ folder. Family data stays in data/ and is never replaced by an update.
 # Rules: no Docker socket anywhere, nothing published except 127.0.0.1:8792 (for Tailscale Serve),
 # no secrets in this file, every image pinned to an exact version and digest.
 
@@ -20,14 +23,15 @@ services:
     ports:
       - "127.0.0.1:8792:80"
     volumes:
-      - ${APP_DATA_DIR}/site:/usr/share/nginx/html:ro
+      - ${APP_DATA_DIR}/hooks/family-files/site:/usr/share/nginx/html:ro
       - ${APP_DATA_DIR}/data/status:/usr/share/nginx/status:ro
-      - ${APP_DATA_DIR}/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
-      - ${APP_DATA_DIR}/nginx/family-common.conf:/etc/nginx/family-common.conf:ro
-      - ${APP_DATA_DIR}/nginx/security-headers.conf:/etc/nginx/security-headers.conf:ro
+      - ${APP_DATA_DIR}/hooks/family-files/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${APP_DATA_DIR}/hooks/family-files/nginx/family-common.conf:/etc/nginx/family-common.conf:ro
+      - ${APP_DATA_DIR}/hooks/family-files/nginx/family-guard.conf:/etc/nginx/family-guard.conf:ro
+      - ${APP_DATA_DIR}/hooks/family-files/nginx/security-headers.conf:/etc/nginx/security-headers.conf:ro
 
   api:
-    # Stand-in family app + its supervisor (restarts it without any Docker powers).
+    # The family app (sign-in, chat, groceries, Today) + its supervisor (restarts it without any Docker powers).
     # Shares web's network namespace and listens on 127.0.0.1 only (same pattern as the official
     # Jam and Bisq2 apps), so other apps' containers on Umbrel's shared network cannot reach it.
     image: python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
@@ -46,14 +50,19 @@ services:
       API_BIND: 127.0.0.1
       RESTART_LIMIT_PER_HOUR: "3"
       DRILLS_ENABLED: "0"
+      DISK_CRIT_PCT: "90"
+      # The private Tailscale address (not a secret). Used only to build sign-in links.
+      FAMILY_PUBLIC_URL: https://umbrel-1.tailf45ab6.ts.net:8447
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/healthz', timeout=4)"]
       interval: 30s
       timeout: 6s
       retries: 3
     volumes:
-      - ${APP_DATA_DIR}/app:/app:ro
+      - ${APP_DATA_DIR}/hooks/family-files/app:/app:ro
       - ${APP_DATA_DIR}/data/db:/data/db
+      # snapshots: so the app can make a checked copy BEFORE it updates the database layout (folder already exists)
+      - ${APP_DATA_DIR}/data/snapshots:/data/snapshots
       - ${APP_DATA_DIR}/data/control:/data/control
       - ${APP_DATA_DIR}/data/status:/data/status
       - ${APP_DATA_DIR}/data/logs:/data/logs
@@ -78,7 +87,7 @@ services:
       DISK_CRIT_PCT: "90"
       SNAPSHOT_HOUR_ET: "3"
     volumes:
-      - ${APP_DATA_DIR}/app:/app:ro
+      - ${APP_DATA_DIR}/hooks/family-files/app:/app:ro
       - ${APP_DATA_DIR}/data/db:/data/db
       - ${APP_DATA_DIR}/data/snapshots:/data/snapshots
       - ${APP_DATA_DIR}/data/status:/data/status
@@ -106,7 +115,7 @@ services:
       AI_MAX_LOAD: "3.0"
       AI_THREADS: "2"
     volumes:
-      - ${APP_DATA_DIR}/app:/app:ro
+      - ${APP_DATA_DIR}/hooks/family-files/app:/app:ro
       - ${APP_DATA_DIR}/data/caretaker/incidents:/data/caretaker/incidents:ro
       - ${APP_DATA_DIR}/data/caretaker/explanations:/data/caretaker/explanations
       - ${APP_DATA_DIR}/data/status:/data/status:ro
