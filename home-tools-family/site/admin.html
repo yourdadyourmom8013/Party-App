@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/status.css"><title>Family app: owner page</title></head>
+<body><main>
+<h1>Owner page</h1>
+<p class="small">You reached this through the Umbrel dashboard, which already asked for your Umbrel password. This page is not reachable from the Tailscale address.</p>
+<h2>Approval PIN</h2>
+<p id="pinstate">Checking…</p>
+<p>Choose 6 to 12 digits. Save it in Bitwarden as a Secure Note. Don't send it to anyone, including Grok.</p>
+<label>New PIN <input id="pin1" type="password" inputmode="numeric" autocomplete="new-password"></label>
+<label>Type it again <input id="pin2" type="password" inputmode="numeric" autocomplete="new-password"></label>
+<button id="setpin" class="approve">Save PIN</button>
+<p id="pinmsg"></p>
+<h2>Waiting for your OK</h2>
+<div id="requests"><p class="small">Nothing waiting.</p></div>
+<p><a href="/status/">Status page</a></p>
+</main><script src="/admin.js"></script></body></html>

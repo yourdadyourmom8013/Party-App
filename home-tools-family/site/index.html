@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Family">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/status.css">
+<title>Family</title>
+</head>
+<body>
+<main>
+  <h1>Family</h1>
+  <p class="small">Test version (Phase 1). The real chat, grocery list, calendar and reminders come next. This page only tests the safety net.</p>
+  <p id="health" class="light">Checking…</p>
+  <p><a href="/status/">Open the status page</a></p>
+  <h2>Test board</h2>
+  <form id="note">
+    <label>Your name <input id="author" maxlength="40" autocomplete="name"></label>
+    <label>Note <input id="body" maxlength="1000"></label>
+    <button type="submit">Post</button>
+  </form>
+  <ul id="notes"></ul>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

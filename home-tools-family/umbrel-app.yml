@@ -1,0 +1,34 @@
+manifestVersion: 1
+id: home-tools-family
+storage:
+  dataRoot: data
+category: social
+name: Family
+version: "0.1.0"
+tagline: Private family app (test version with its safety net)
+description: >-
+  Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
+  reached only through Tailscale. This first version is the safety net only: a small test board, nightly
+  checked copies of the database (kept, never deleted), automatic restarts (at most 3 an hour), a status page,
+  and a local AI (using your Umbrel's Ollama app, nothing sent to the internet) that explains problems in plain
+  English. Anything bigger than a restart waits for the owner's approval.
+
+
+  Phone address: give it one with Tailscale Serve (https, its own port), then Share > Add to Home Screen.
+  The Open button here leads to the owner page (set the approval PIN, approve repairs).
+developer: Justin
+website: ""
+dependencies:
+  - ollama
+repo: https://github.com/yourdadyourmom8013/Party-App
+support: https://github.com/yourdadyourmom8013/Party-App/issues
+icon: https://raw.githubusercontent.com/yourdadyourmom8013/Party-App/main/home-tools-family/icon.png
+gallery: []
+port: 8794
+path: "/admin.html"
+defaultUsername: ""
+defaultPassword: ""
+releaseNotes: >-
+  First test version: safety net, status page, approvals and local AI explainer.
+submitter: Justin
+submission: https://github.com/yourdadyourmom8013/Party-App
