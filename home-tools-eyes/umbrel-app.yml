@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Eyes
-version: "1.1.5"
+version: "1.1.9"
 tagline: A private two-person chat with a YouTube watch party
 description: >-
   You Are the Eyes of the World ("Eyes") is a private chat for two people with a YouTube video you can watch at the
@@ -27,7 +27,8 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Fixes the notification helper, which kept restarting and could not send notifications in 1.1.0 and 1.1.2.
-  Includes everything from 1.1.2: keyboard fix, clear notification status, test button, notifications while Eyes is open.
+  While Eyes is open on a phone, that phone no longer gets notifications; the "Notify me even while Eyes is open"
+  switch is gone. Notifications work as before when Eyes is closed or in the background. The test button still
+  shows a notification while Eyes is open. Includes everything from 1.1.5.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App

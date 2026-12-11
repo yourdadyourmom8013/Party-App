@@ -1,8 +1,8 @@
 /* Generated. Caches the app pages only — not YouTube, not relays, not messages.
    Also shows notifications. A push only says "message", "video" or "call" and who it is from;
    the name comes from this phone, and message text is never in a notification. */
-const CACHE = "eyes-shell-2ac2370a423e";
-const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-T5ySa8JT.css","./assets/index-DDf0ISBr.js"];
+const CACHE = "eyes-shell-7c06dcf97930";
+const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-T5ySa8JT.css","./assets/index-DBtkv5Nz.js"];
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -74,11 +74,14 @@ self.addEventListener('push', (event) => {
       : type === 'video' ? name + ' started a video'
       : type === 'call' ? name + ' wants to video chat'
       : 'New message from ' + name;
-    // Always show it, even if Eyes is open on screen. (iPhone cancels push permission if a push shows nothing.)
-    try {
-      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      for (const client of windows) client.postMessage({ type: 'push-arrived', t: type });
-    } catch { /* ignore */ }
+    // While Eyes is open on screen, the Umbrel normally does not send a push at all.
+    // If one still arrives (for example just as Eyes was opened), do not show it,
+    // unless it is the test the person asked for with "Send me a test notification".
+    let windows = [];
+    try { windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true }); } catch { windows = []; }
+    for (const client of windows) { try { client.postMessage({ type: 'push-arrived', t: type }); } catch { /* ignore */ } }
+    const inUse = windows.some((client) => client.visibilityState === 'visible' || client.focused === true);
+    if (inUse && type !== 'test') return;
     try { if (self.navigator.setAppBadge) await self.navigator.setAppBadge(1); } catch { /* not supported */ }
     await self.registration.showNotification('Eyes', {
       body,

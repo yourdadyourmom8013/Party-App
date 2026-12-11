@@ -1981,12 +1981,12 @@ function cleanSubscription(value, testHosts) {
 function emptyState() {
   return { v: 1, subs: {} };
 }
-function addSubscription(state, recipient, subscription, allow, now = Date.now(), { suppressWhenOpen = false } = {}) {
+function addSubscription(state, recipient, subscription, allow, now = Date.now()) {
   const senders = [...new Set((allow || []).filter((key) => HEX64.test(key) && key !== recipient))].slice(0, 8);
   if (!senders.length) return { ok: false, error: "add your friend first" };
   if (!state.subs[recipient] && Object.keys(state.subs).length >= MAX_KEYS) return { ok: false, error: "too many people" };
   const list = (state.subs[recipient] || []).filter((item) => item.endpoint !== subscription.endpoint);
-  list.push({ ...subscription, allow: senders, added: now, suppress: Boolean(suppressWhenOpen) });
+  list.push({ ...subscription, allow: senders, added: now });
   while (list.length > MAX_SUBS_PER_KEY) list.shift();
   state.subs[recipient] = list;
   return { ok: true };
@@ -2019,9 +2019,8 @@ function createGate() {
       if (!HEX64.test(to || "") || to === from) return { send: false, reason: "bad recipient" };
       const targets = (state.subs[to] || []).filter((item) => item.allow.includes(from));
       if (!targets.length) return { send: false, reason: "not subscribed" };
-      const looking = type !== "call" && this.isLooking(to, from, now);
-      const wanted = targets.filter((item) => !(item.suppress && looking));
-      if (!wanted.length) return { send: false, reason: "already looking" };
+      if (this.isLooking(to, from, now)) return { send: false, reason: "already looking" };
+      const wanted = targets;
       const key = `${to}|${from}|${type}`;
       if (now - (last.get(key) || 0) < THROTTLE_MS[type]) return { send: false, reason: "throttled" };
       last.set(key, now);
@@ -2199,7 +2198,7 @@ function startPushServer({
           reply(res, 400, { error: "that notification address is not one Eyes uses" });
           return;
         }
-        const result = addSubscription(state, me, subscription, input.allow, Date.now(), { suppressWhenOpen: input.suppressWhenOpen === true });
+        const result = addSubscription(state, me, subscription, input.allow, Date.now());
         if (!result.ok) {
           reply(res, 400, { error: result.error });
           return;
@@ -2227,7 +2226,9 @@ function startPushServer({
           ok: true,
           devices: mine.length,
           friendAllowed: Boolean(friend) && mine.some((item) => item.allow.includes(friend)),
-          suppressWhenOpen: mine.some((item) => item.suppress),
+          // Kept for older app versions that read it: every phone is now left alone while open.
+          suppressWhenOpen: true,
+          skipsWhileOpen: true,
           friendCanBeNotified: /^[0-9a-f]{64}$/.test(friend) ? canNotify(state, friend, me) : false,
           last: last && { status: last.status, at: last.at, type: last.type }
         });
