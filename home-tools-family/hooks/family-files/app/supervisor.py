@@ -71,7 +71,7 @@ def record_restart(reason, kind):
     c.ensure_dir(c.p("control"))
     with open(c.p("control", "restarts.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps({"ts": c.now(), "reason": reason, "kind": kind}) + "\n")
-    c.events_append("restart", f"Family app restarted ({reason}).", restart_kind=kind)
+    c.events_append("restart", f"Family app restarted ({reason}).", restart_kind=kind, reason=c.scrub(reason, 80))
 
 
 def healthy():

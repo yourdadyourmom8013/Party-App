@@ -1,0 +1,1395 @@
+/* Family app 0.5.0: Today, Chat (family + private chats, reactions, GIFs, read receipts, paste), Calendar, Reminders, Groceries,
+   phone notifications. Plain JavaScript, no outside code, and it never contacts anything but the Umbrel (no GIF search, no CDNs).
+   Everything is drawn with textContent (text only, never parsed as HTML), so a message cannot inject code. */
+(function () {
+  'use strict';
+  var VERSION = '0.5.0';  // must match index.html, boot.js, sw.js and the Umbrel's /api/version (a test checks)
+  var S = { me: null, members: [], rev: 0, tab: 'today', msgs: [], lastSeq: 0, oldest: null, items: [], online: true,
+    events: [], month: null, selDay: null, rems: [], showDone: false, done: [], rooms: [], room: null, rmsgs: {}, exp: {}, gs: {}, rx: {}, gifs: [], chatPrefs: { receipts: true }, attach: null };
+  var LS = window.localStorage;
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---------------------------------------------------------------- helpers
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function uid(prefix) {
+    var a = new Uint8Array(12); crypto.getRandomValues(a);
+    return prefix + Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+  function save(k, v) { try { LS.setItem('fam_' + k, JSON.stringify(v)); } catch (e) { /* storage full: fine */ } }
+  function load(k, d) { try { var v = LS.getItem('fam_' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+  function when(ts) {
+    var d = new Date(ts * 1000), now = new Date();
+    var t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return d.toDateString() === now.toDateString() ? t : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + t;
+  }
+  function banner(text, bad) {
+    var b = $('banner');
+    if (!text) { b.classList.add('hidden'); return; }
+    b.textContent = text; b.className = 'banner' + (bad ? ' bad' : '');
+  }
+  function signedOut() {
+    clearLocal();
+    location.replace('/login.html');
+  }
+  function clearLocal() {
+    ['today', 'msgs', 'items', 'outbox', 'me', 'events', 'rems', 'rooms', 'rmsgs', 'seen', 'room', 'exp', 'gs', 'rx', 'cprefs'].forEach(function (k) { LS.removeItem('fam_' + k); });
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('clear');
+    if (window.caches) caches.keys().then(function (ks) { ks.forEach(function (k) { caches.delete(k); }); });
+  }
+  var WORDS = {
+    'database-unavailable': 'The app is having trouble. See the status page.',
+    'update-waiting': 'The app is finishing an update. Try again in a few minutes.',
+    'storage-almost-full': 'The Umbrel is almost out of space, so pictures are paused. Text still works.',
+    'too-large': 'That picture is too big.', 'jpeg-only': 'That picture type isn\u2019t supported.',
+    'name-already-used': 'Someone already has that name.', 'name-needed': 'Type a name first.',
+    'cannot-turn-off-yourself': 'You can\u2019t turn yourself off.', 'last-admin': 'Keep at least one admin.',
+    'empty-title': 'Type a name for it first.', 'end-before-start': 'The end time is before the start time.',
+    'bad-day': 'Pick a date.', 'bad-due-day': 'Pick a date.', 'event-was-deleted': 'Someone deleted that event.',
+    'no-such-reminder': 'That reminder was deleted.', 'notifications-not-on': 'Notifications aren\u2019t on for this phone yet.',
+    'notifications-not-ready': 'Notifications are starting up on the Umbrel. Try again in a minute.',
+    'push-service-not-allowed': 'This browser\u2019s notification service isn\u2019t supported.',
+    'no-such-event': 'That event was deleted, or it isn\u2019t shared with you.', 'end-day-before-start': 'The last day is before the first day.',
+    'too-many-days': 'An event can last at most 2 months.', 'bad-end-day': 'Pick the last day.', 'pick-someone': 'Pick at least one person.',
+    'no-such-chat': 'That chat isn\u2019t available.', 'only-your-own': 'You can only delete your own messages.', 'bad-expire': 'Pick one of the choices.',
+    'admins-only': 'Only admins can change that.', 'message-gone': 'That message was deleted.', 'bad-reaction': 'Pick one of the reactions.',
+    'cant-react-to-note': 'You can\u2019t react to a note.', 'not-a-gif': 'That isn\u2019t a GIF.', 'gif-gone': 'That GIF was removed from the family collection.',
+    'only-your-own-gif': 'Only the person who added it (or an admin) can remove it.', 'gif-only': 'Only GIFs can go in the family collection.',
+    'picture-missing': 'That picture is no longer on the Umbrel.', 'bad-caretaker-choice': 'Pick one of the choices.', 'picture-not-found': 'That picture couldn\u2019t be found. Try adding it again.'
+  };
+  function words(err) { return WORDS[err] || (/^bad-picture:(too-many-frames|too-big-animation|bad-size)$/.test(String(err)) ? 'That GIF is too long or too big. Try a shorter or smaller one.' : '') || (String(err || '').indexOf('bad-picture') === 0 ? 'That picture couldn\u2019t be read. Try another.' : 'Something went wrong. Try again.'); }
+
+  // fetch wrapper: resolves {ok, status, data}; rejects only when the network is down
+  function api(method, path, body, raw) {
+    var o = { method: method, credentials: 'same-origin', cache: 'no-store', headers: {} };
+    if (method !== 'GET') o.headers['X-Requested-With'] = 'family-app';
+    if (raw) { o.headers['Content-Type'] = raw.type === 'image/gif' ? 'image/gif' : 'image/jpeg'; o.body = raw; }
+    else if (body) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
+    return fetch(path, o).then(function (r) {
+      if (r.status === 401) { signedOut(); throw new Error('signed-out'); }
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (r.ok) setOnline(true);
+        if (r.status === 503 || r.status === 502 || r.status === 504) banner(words(d.error), true);
+        return { ok: r.ok, status: r.status, data: d };
+      });
+    }, function (e) { setOnline(false); throw e; });
+  }
+  function setOnline(on) {
+    if (S.online === on) return;
+    S.online = on;
+    if (!on) banner('No connection. You can still read and add things; they\u2019ll send when you\u2019re back.');
+    else { banner(''); flush(); refresh(); }
+  }
+
+  // ---------------------------------------------------------------- outbox (works offline, retries with the same ids)
+  function queue(kind, payload) { var ob = load('outbox', []); ob.push({ kind: kind, p: payload }); save('outbox', ob); flush(); }
+  var flushing = false;
+  function flush() {
+    if (flushing) return;
+    var ob = load('outbox', []);
+    if (!ob.length) return;
+    flushing = true;
+    var job = ob[0];
+    var path = { chat: '/api/chat', rchat: '/api/rooms/msgs', add: '/api/grocery', check: '/api/grocery/check', event: '/api/events', event_del: '/api/events/delete',
+      rem: '/api/reminders', rem_done: '/api/reminders/done', rem_del: '/api/reminders/delete' }[job.kind];
+    api('POST', path, job.p).then(function (r) {
+      flushing = false;
+      if (r.status === 503 || r.status === 429) return;  // try later, keep it
+      var ob2 = load('outbox', []); ob2.shift(); save('outbox', ob2);
+      if (!r.ok) banner('One change couldn\u2019t be saved: ' + words(r.data.error), true);
+      var after = { chat: loadChat, rchat: function () { return loadRoom(job.p.room); }, add: loadGrocery, check: loadGrocery, event: loadEvents, event_del: loadEvents }[job.kind] || loadRems;
+      after().catch(function () {});
+      flush();
+    }, function () { flushing = false; });
+  }
+
+  // ---------------------------------------------------------------- never a blank page
+  // If drawing a screen fails for any reason, say so on that screen, with Reload and (for Calendar/Reminders) Add.
+  var BOXES = { today: 'today', chat: 'msglist', grocery: 'glist', calendar: 'elist', reminders: 'rlist' };
+  function safely(tab, fn) {
+    try { fn(); } catch (err) { problem(tab, err); }
+  }
+  function problem(tab, err) {
+    var box = $(BOXES[tab]); if (!box) return;
+    box.textContent = '';
+    box.appendChild(el('p', null, 'Sorry, this screen couldn\u2019t be shown.'));
+    var row = el('div', 'row');
+    var rl = el('button', 'primary', 'Reload'); rl.addEventListener('click', function () { if (navigator.onLine === false) location.reload(); else window.famWipeAndReload ? window.famWipeAndReload() : location.reload(); }); row.appendChild(rl);
+    if (tab === 'calendar') { var ae = el('button', null, 'Add an event'); ae.addEventListener('click', function () { safely('calendar', function () { eventForm(null, todayStr()); }); }); row.appendChild(ae); }
+    if (tab === 'reminders') { var ar = el('button', null, 'Add a reminder'); ar.addEventListener('click', function () { safely('reminders', function () { remForm(null); }); }); row.appendChild(ar); }
+    box.appendChild(row);
+    try { console.error('Family screen error (' + tab + '): ' + (err && err.message)); } catch (e) { /* ignore */ }
+  }
+
+  // ---------------------------------------------------------------- tabs
+  function show(tab) {
+    S.tab = tab;
+    ['today', 'chat', 'calendar', 'reminders', 'grocery'].forEach(function (t) { $('v-' + t).classList.toggle('hidden', t !== tab); });
+    Array.prototype.forEach.call(document.querySelectorAll('.tabs button'), function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === tab); });
+    $('title').textContent = { today: 'Today', chat: 'Family chat', calendar: 'Calendar', reminders: 'Reminders', grocery: 'Groceries' }[tab];
+    if (tab === 'calendar') safely(tab, drawCalendar);
+    if (tab === 'reminders') safely(tab, drawRems);
+    safely(tab, function () {
+      if (tab === 'chat') { drawChat(); scrollChat(); }
+      if (tab === 'grocery') drawGrocery();
+      if (tab === 'today') drawToday(load('today', null));
+    });
+    if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.tabs button'), function (b) {
+    b.addEventListener('click', function () { show(b.getAttribute('data-tab')); });
+  });
+
+  // ---------------------------------------------------------------- Today
+  function card(title, linkText, onLink) {
+    var c = el('div', 'card'), h = el('div', 'cardhead');
+    h.appendChild(el('h2', null, title));
+    if (linkText) { var b = el('button', 'link', linkText); b.addEventListener('click', onLink); h.appendChild(b); }
+    c.appendChild(h); return c;
+  }
+  function drawToday(d) {
+    var box = $('today'); box.textContent = '';
+    if (!d) { box.appendChild(el('p', 'small', S.online ? 'Loading\u2026' : 'No connection yet.')); return; }
+    var hd = el('div', 'greet'); hd.appendChild(el('h2', null, d.greeting)); hd.appendChild(el('span', 'small', d.date_et)); box.appendChild(hd);
+    var due = d.reminders_due || [], evs = d.events || [];
+    if (due.length) {
+      var rc = card('Reminders due', 'All', function () { show('reminders'); });
+      due.forEach(function (r) { rc.appendChild(remRow(r, true)); });
+      box.appendChild(rc);
+    }
+    if (evs.length) {
+      var ec = card('Coming up', 'Calendar', function () { show('calendar'); });
+      evs.slice(0, 5).forEach(function (e) { ec.appendChild(el('p', 'line', whenText(e, d.today) + ' \u00b7 ' + e.title + (e.for_name ? ' (' + e.for_name + ')' : '') + privText(e))); });
+      box.appendChild(ec);
+    }
+    if (!due.length && !evs.length) box.appendChild(el('p', 'quiet', 'Nothing due and nothing on the calendar this week.'));
+    var openCount = S.items.length ? S.items.filter(function (i) { return !i.checked; }).length : (d.grocery ? d.grocery.open : 0);
+    var g = card('Groceries', 'Open', function () { show('grocery'); });
+    var prev = (d.grocery && d.grocery.preview) || [];
+    g.appendChild(el('p', 'line', openCount === 0 ? 'The list is empty.' : openCount + (openCount === 1 ? ' thing' : ' things') + ' on the list' + (prev.length ? ': ' + prev.slice(0, 3).join(', ') + (openCount > 3 ? '\u2026' : '') : '')));
+    box.appendChild(g);
+    var msgs = (d.chat || []).slice(-2);
+    var c = card('Family chat', 'Open', function () { show('chat'); });
+    if (!msgs.length) c.appendChild(el('p', 'line', 'No messages yet. Say hi!'));
+    msgs.forEach(function (m) { c.appendChild(el('p', 'line', m.name + ': ' + (m.body || (m.image ? (m.gif ? '(GIF)' : '(picture)') : '')))); });
+    box.appendChild(c);
+    var names = (d.members || []).map(function (m) { return m.name; }).join(', ');
+    if (names) box.appendChild(el('p', 'quiet', 'Family: ' + names));
+  }
+  function loadToday() {
+    return api('GET', '/api/today').then(function (r) {
+      if (!r.ok) return;
+      S.me = r.data.me; S.members = r.data.members; save('me', S.me); save('today', r.data);
+      if (r.data.chat_prefs) { S.chatPrefs = r.data.chat_prefs; save('cprefs', S.chatPrefs); }
+      if (S.tab === 'today') safely('today', function () { drawToday(r.data); });
+    });
+  }
+
+  // ---------------------------------------------------------------- Chat
+  var EXPS = { off: 0, '1d': 86400, '1w': 604800, '1m': 2592000 };
+  var EXPTXT = { off: 'Off', '1d': '1 day', '1w': '1 week', '1m': '1 month' };
+  function chatKey() { return S.room || 'family'; }
+  function expOf(key) { return S.exp[key] || 'off'; }
+  // a message is dropped from this phone once its chat's timer has run out (the Umbrel erases it for real too)
+  function alive(m, key) { var t = EXPS[expOf(key || chatKey())]; return !t || !m.created || m.created > Date.now() / 1000 - t; }
+  // 0.5.0: reactions (ids only; stored on the Umbrel), read receipts (only on your own messages)
+  var REACTS = [['like', '\ud83d\udc4d'], ['love', '\u2764\ufe0f'], ['laugh', '\ud83d\ude02'], ['wow', '\ud83d\ude2e'], ['sad', '\ud83d\ude22'], ['pray', '\ud83d\ude4f']];
+  var REMOJI = {}; REACTS.forEach(function (x) { REMOJI[x[0]] = x[1]; });
+  function rxOf(key) { return S.rx[key] || (S.rx[key] = { reacts: {}, receipts: {} }); }
+  function nameOf(uid) {
+    if (S.me && uid === S.me.id) return 'You';
+    var all = (S.members || []).concat(S.room && roomById(S.room) ? roomById(S.room).members : []);
+    for (var i = 0; i < all.length; i++) if (all[i].id === uid) return all[i].name;
+    return 'Someone';
+  }
+  function etTime(ts) {
+    try { return new Date(ts * 1000).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ET'; }
+    catch (e) { return when(ts); }
+  }
+  function chatOthers() {   // everyone else in the chat on screen (for "Seen by everyone")
+    var r = S.room && roomById(S.room);
+    var list = r ? r.members : (S.members || []);
+    return list.filter(function (x) { return !S.me || x.id !== S.me.id; });
+  }
+  function bubble(m, isLastMine) {
+    if (m.sys) { var n = el('div', 'msg sys'); n.appendChild(el('span', null, m.body)); return n; }
+    var mine = S.me && m.user_id === S.me.id;
+    var w = el('div', 'msg' + (mine ? ' mine' : '') + (m.pending ? ' pending' : ''));
+    w.setAttribute('data-id', m.id || '');
+    var who = el('div', 'who', (mine ? 'You' : m.name) + ' \u00b7 ' + (m.pending ? 'sending\u2026' : when(m.created)));
+    if (!m.pending) {   // 0.5.0: every message has options (react, copy, save GIF); delete only on your own
+      var more = el('button', 'more', '\u22ef'); more.type = 'button'; more.setAttribute('aria-label', 'Message options');
+      more.addEventListener('click', function () { msgSheet(m); }); who.appendChild(more);
+    }
+    w.appendChild(who);
+    if (m.image) {
+      var img = el('img', m.gif ? 'gif' : null); img.alt = (m.gif ? 'GIF from ' : 'Picture from ') + m.name; img.loading = 'lazy';
+      if (m.w && m.h) { img.width = m.w; img.height = m.h; }
+      img.src = m.image; w.appendChild(img);
+      if (m.gif) w.appendChild(el('span', 'giftag', 'GIF'));
+    }
+    if (m.body) w.appendChild(el('div', 'b', m.body));
+    var rx = (rxOf(chatKey()).reacts || {})[m.id];
+    if (rx && !m.pending) {
+      var pills = el('div', 'reacts');
+      REACTS.forEach(function (x) {
+        var who2 = rx[x[0]]; if (!who2 || !who2.length) return;
+        var pb = el('button', 'pill' + (S.me && who2.indexOf(S.me.id) >= 0 ? ' on' : ''), x[1] + ' ' + who2.length); pb.type = 'button';
+        pb.setAttribute('data-react', x[0]); pb.setAttribute('aria-label', x[1] + ' from ' + who2.map(nameOf).join(', '));
+        pb.addEventListener('click', function (e) { e.stopPropagation(); reactWho(m, x[0]); });
+        pills.appendChild(pb);
+      });
+      w.appendChild(pills);
+    }
+    if (isLastMine) {
+      var seen = ((rxOf(chatKey()).receipts || {})[m.id] || []);
+      if (seen.length) {
+        var others = chatOthers(), ids = seen.map(function (x) { return x[0]; });
+        var all = others.length > 1 && others.every(function (o) { return ids.indexOf(o.id) >= 0; });
+        var sl = el('button', 'seen link', all ? 'Seen by everyone' : 'Seen by ' + ids.map(nameOf).join(', ')); sl.type = 'button'; sl.id = 'seenline';
+        sl.addEventListener('click', function (e) { e.stopPropagation(); seenSheet(m); });
+        w.appendChild(sl);
+      }
+    }
+    if (!m.pending) {   // press and hold (or right-click) a message: react, copy, (your own) delete
+      var timer = null;
+      w.addEventListener('touchstart', function (e) {
+        if (e.target && e.target.closest && e.target.closest('button, a, input, textarea')) return;   // buttons and fields keep their own touch
+        timer = setTimeout(function () { timer = null; msgSheet(m); }, 550);
+      }, { passive: true });
+      ['touchend', 'touchmove', 'touchcancel'].forEach(function (t) { w.addEventListener(t, function () { if (timer) { clearTimeout(timer); timer = null; } }, { passive: true }); });
+      w.addEventListener('contextmenu', function (e) { e.preventDefault(); msgSheet(m); });
+    }
+    return w;
+  }
+  function msgSheet(m) {
+    var p = $('panel'); p.textContent = '';
+    var mine = S.me && m.user_id === S.me.id, key = chatKey(), room = S.room;
+    p.appendChild(el('p', 'quote', m.body ? (m.body.length > 80 ? m.body.slice(0, 80) + '\u2026' : m.body) : (m.gif ? '(GIF)' : '(picture)')));
+    var mineR = ((rxOf(key).reacts || {})[m.id]) || {};
+    var rrow = el('div', 'reactrow');
+    REACTS.forEach(function (x) {
+      var on = !!(S.me && mineR[x[0]] && mineR[x[0]].indexOf(S.me.id) >= 0);
+      var b = el('button', 'emoji' + (on ? ' on' : ''), x[1]); b.type = 'button'; b.id = 'react-' + x[0];
+      b.setAttribute('aria-label', (on ? 'Remove ' : 'React ') + x[1]);
+      b.addEventListener('click', function () { react(m, x[0], !on, key, room, msg); });
+      rrow.appendChild(b);
+    });
+    p.appendChild(rrow);
+    var msg = el('p', 'small');
+    var tools = el('div', 'row');
+    if (m.body) {
+      var cp = el('button', null, 'Copy'); cp.id = 'copymsg'; cp.type = 'button';
+      cp.addEventListener('click', function () { copyText(m.body).then(function () { closeSheet(); banner('Copied.'); setTimeout(function () { if ($('banner').textContent === 'Copied.') banner(''); }, 1500); }, function () { msg.textContent = 'Couldn\u2019t copy. Try again.'; }); });
+      tools.appendChild(cp);
+    }
+    if (m.gif) {
+      var sg = el('button', null, 'Save to family GIFs'); sg.id = 'savegif'; sg.type = 'button';
+      sg.addEventListener('click', function () { saveGifForm(m, key, room); });
+      tools.appendChild(sg);
+    }
+    if (tools.childNodes.length) p.appendChild(tools);
+    p.appendChild(msg);
+    var row = el('div', 'row');
+    if (!mine) {
+      var c0 = el('button', 'link', 'Close'); c0.addEventListener('click', closeSheet); row.appendChild(c0); p.appendChild(row);
+      $('sheet').classList.remove('hidden');
+      return;
+    }
+    p.appendChild(el('h2', null, 'Delete this message?'));
+    p.appendChild(el('p', 'small', 'It is removed for everyone: from every phone and from the Umbrel, with its picture, its reactions and who saw it. This can\u2019t be undone.'));
+    p.appendChild(row);
+    var del = el('button', 'danger', 'Delete for everyone'); del.id = 'delmsg'; row.appendChild(del);
+    del.addEventListener('click', function () {
+      var key = chatKey();
+      api('POST', '/api/chat/delete', S.room ? { id: m.id, room: S.room } : { id: m.id }).then(function (r) {
+        if (!r.ok) { msg.textContent = words(r.data.error); return; }
+        applyGone(key, [m.id]); closeSheet(); drawChat();
+      }, function () { msg.textContent = 'Deleting needs a connection.'; });
+    });
+    var c = el('button', 'link', 'Cancel'); c.addEventListener('click', closeSheet); row.appendChild(c);
+    $('sheet').classList.remove('hidden');
+  }
+  // forget deleted/expired messages on this phone: lists, saved copies, shown notifications, cached pictures
+  function applyGone(key, ids) {
+    if (!ids || !ids.length) return;
+    var gone = {}; ids.forEach(function (i) { gone[i] = 1; });
+    function keep(list) {
+      return list.filter(function (m) {
+        if (!gone[m.id]) return true;
+        if (m.image) fetch(m.image, { cache: 'reload', credentials: 'same-origin' }).catch(function () {});  // best effort: drop the phone's cached picture
+        return false;
+      });
+    }
+    var rx = S.rx[key]; if (rx) { ids.forEach(function (i) { delete rx.reacts[i]; delete rx.receipts[i]; }); save('rx', S.rx); }
+    if (key === 'family') { S.msgs = keep(S.msgs); keepMsgs(); }
+    else if (S.rmsgs[key]) { S.rmsgs[key].list = keep(S.rmsgs[key].list); saveRmsgs(); }
+    if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready.then(function (reg) { return reg.getNotifications({ tag: key === 'family' ? 'chat' : 'room-' + key }); })
+        .then(function (ns) { ns.forEach(function (n) { n.close(); }); }).catch(function () {});
+      navigator.serviceWorker.ready.then(function (reg) { return reg.getNotifications({ tag: 'react-' + (key === 'family' ? 'chat' : 'room-' + key) }); })
+        .then(function (ns) { ns.forEach(function (n) { n.close(); }); }).catch(function () {});
+    }
+  }
+  function saveRmsgs() { var keep = {}; Object.keys(S.rmsgs).forEach(function (k) { if (roomById(k)) keep[k] = S.rmsgs[k]; }); save('rmsgs', keep); }
+  function setGS(key, n) { if (n == null) delete S.gs[key]; else S.gs[key] = n; save('gs', S.gs); }
+  function setExp(key, v) { if (v && S.exp[key] !== v) { S.exp[key] = v; save('exp', S.exp); } }
+  // the chat on screen: the family chat (S.room null) or one private chat
+  function curList() { return (S.room ? ((S.rmsgs[S.room] || {}).list || []) : S.msgs).filter(function (m) { return alive(m); }); }
+  function curOldest() { return S.room ? (S.rmsgs[S.room] || {}).oldest : S.oldest; }
+  function drawChat() {
+    drawRooms();
+    var list = $('msglist'); list.textContent = '';
+    var pend = load('outbox', []).filter(function (j) { return S.room ? (j.kind === 'rchat' && j.p.room === S.room) : j.kind === 'chat'; }).map(function (j) {
+      return { id: j.p.id, user_id: S.me && S.me.id, body: j.p.body, pending: true };
+    });
+    var seen = {}, cur = curList(), lastMine = null;
+    for (var i = cur.length - 1; i >= 0; i--) { if (!cur[i].sys && S.me && cur[i].user_id === S.me.id) { lastMine = cur[i].id; break; } }
+    if (!cur.length && !pend.length) list.appendChild(el('p', 'small', S.room ? 'No messages yet. Only the people in this chat will see what you write.' : 'No messages yet. Say hi!'));
+    cur.forEach(function (m) { seen[m.id] = 1; list.appendChild(bubble(m, m.id === lastMine)); });
+    pend.forEach(function (m) { if (!seen[m.id]) list.appendChild(bubble(m)); });
+    var oldest = curOldest();
+    $('older-wrap').classList.toggle('hidden', !cur.length || oldest == null || cur[0].seq <= oldest);
+    if (S.room && cur.length && S.tab === 'chat') { var sn = load('seen', {}); sn[S.room] = cur[cur.length - 1].seq; save('seen', sn); }
+    setTimeout(markSeen, 0);
+  }
+  function roomById(id) { for (var i = 0; i < S.rooms.length; i++) if (S.rooms[i].id === id) return S.rooms[i]; return null; }
+  function drawRooms() {
+    var bar = $('rooms'), note = $('roomnote'); bar.textContent = '';
+    var sn = load('seen', {});
+    function chip(text, on, fn, cls) { var b = el('button', (cls || '') + (on ? ' on' : ''), text); b.addEventListener('click', fn); bar.appendChild(b); return b; }
+    chip('Family', !S.room, function () { switchRoom(null); });
+    S.rooms.forEach(function (r) {
+      var unread = r.last_seq > (sn[r.id] || 0) && r.last && S.room !== r.id && !(S.me && r.last.name === S.me.name);
+      chip(r.name + (unread ? ' \u2022' : ''), S.room === r.id, function () { switchRoom(r.id); });
+    });
+    chip('+ Private chat', false, newRoomSheet, 'new');
+    var r = S.room && roomById(S.room);
+    note.classList.toggle('hidden', !r);
+    if (r) note.textContent = 'Private chat: only you and ' + r.name + ' can see it.';
+    var xb = $('expbtn'); xb.textContent = '\u23f1 Disappearing messages: ' + EXPTXT[expOf(chatKey())];
+  }
+  function switchRoom(id) {
+    S.room = id; save('room', id);
+    safely('chat', function () { drawChat(); scrollChat(); });
+    if (id) loadRoom(id).catch(function () {});
+  }
+  function loadRooms() {
+    return api('GET', '/api/rooms').then(function (r) {
+      if (!r.ok) return;
+      S.rooms = r.data.rooms || []; save('rooms', S.rooms);
+      S.rooms.forEach(function (x) { setExp(x.id, x.expire); });
+      if (S.room && !roomById(S.room)) { S.room = null; save('room', null); }
+      if (S.tab === 'chat') safely('chat', drawRooms);
+      if (S.room) return loadRoom(S.room);
+    });
+  }
+  function loadRoom(id) {
+    if (S.gs[id] == null && S.rmsgs[id] && S.rmsgs[id].list.length) delete S.rmsgs[id];
+    var st = S.rmsgs[id] || { list: [], oldest: null };
+    var last = st.list.length ? st.list[st.list.length - 1].seq : 0;
+    var q = ['room=' + encodeURIComponent(id)];
+    if (last) q.push('after=' + last);
+    if (S.gs[id] != null) q.push('gs=' + S.gs[id]);
+    q.push('rfrom=' + (st.list.length ? st.list[0].seq : 0));
+    return api('GET', '/api/rooms/msgs?' + q.join('&')).then(function (r) {
+      if (!r.ok) return;
+      if (r.data.reset) { delete S.rmsgs[id]; setGS(id, null); return loadRoom(id); }
+      applyGone(id, r.data.gone);
+      if (r.data.gs != null) setGS(id, r.data.gs);
+      setExp(id, r.data.expire);
+      takeRx(id, r.data);
+      st = S.rmsgs[id] || st;
+      var known = {}; st.list.forEach(function (m) { known[m.id] = 1; });
+      var add = (r.data.messages || []).filter(function (m) { return !known[m.id]; });
+      st.list = st.list.concat(add).filter(function (m) { return alive(m, id); }).slice(-150); st.oldest = r.data.oldest; S.rmsgs[id] = st;
+      saveRmsgs();
+      if (S.tab === 'chat' && S.room === id) safely('chat', function () { var b = $('msgs'), atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 80; drawChat(); if (atBottom || add.length) scrollChat(); });
+    });
+  }
+  $('expbtn').addEventListener('click', function () { expSheet(); });
+  function expSheet() {
+    var key = chatKey(), cur = expOf(key);
+    var p = $('panel'); p.textContent = '';
+    p.appendChild(el('h2', null, 'Disappearing messages'));
+    p.appendChild(el('p', 'small', (S.room ? 'In this private chat' : 'In the family chat') + ', messages can erase themselves after a while: for everyone, with their pictures. Anyone in this chat can change this, and a note is posted when they do.'));
+    var sel = el('select'); sel.id = 'expsel';
+    [['off', 'Off (messages stay)'], ['1d', 'After 1 day'], ['1w', 'After 1 week'], ['1m', 'After 1 month']].forEach(function (o) { var x = el('option', null, o[1]); x.value = o[0]; sel.appendChild(x); });
+    sel.value = cur; p.appendChild(sel);
+    var warn = el('p', 'small'); p.appendChild(warn);
+    function sync() { warn.textContent = sel.value !== 'off' && sel.value !== cur ? 'Everything in this chat older than ' + EXPTXT[sel.value] + ' is erased right away, for everyone.' : ''; }
+    sel.addEventListener('change', sync); sync();
+    var msg = el('p', 'small'); p.appendChild(msg);
+    var row = el('div', 'row'); p.appendChild(row);
+    var ok = el('button', 'primary', 'Save'); ok.id = 'expsave'; row.appendChild(ok);
+    ok.addEventListener('click', function () {
+      if (sel.value === cur) { closeSheet(); return; }
+      if (sel.value !== 'off' && !confirm('Everything in this chat older than ' + EXPTXT[sel.value] + ' will be erased now, for everyone. This can\u2019t be undone. Continue?')) return;
+      api('POST', '/api/chat/expire', { chat: key, expire: sel.value }).then(function (r) {
+        if (!r.ok) { msg.textContent = words(r.data.error); return; }
+        setExp(key, r.data.expire); closeSheet(); drawChat();
+        (S.room ? loadRoom(S.room) : loadChat()).catch(function () {});
+      }, function () { msg.textContent = 'That needs a connection.'; });
+    });
+    var c = el('button', 'link', 'Cancel'); c.addEventListener('click', closeSheet); row.appendChild(c);
+    $('sheet').classList.remove('hidden');
+  }
+  setInterval(function () { if (S.tab === 'chat' && !document.hidden && $('sheet').classList.contains('hidden')) safely('chat', drawChat); }, 60000);
+  function newRoomSheet() {
+    var p = $('panel'); p.textContent = '';
+    p.appendChild(el('h2', null, 'New private chat'));
+    p.appendChild(el('p', 'small', 'Pick who is in it. Only those people (and you) can see it \u2014 nobody else, admins included.'));
+    var others = (S.members || []).filter(function (m) { return !S.me || m.id !== S.me.id; }), boxes = [];
+    if (!others.length) p.appendChild(el('p', null, 'There\u2019s nobody else in the family yet.'));
+    others.forEach(function (m) { var l = el('label', 'check'), c = inp('checkbox'); c.value = m.id; boxes.push(c); l.appendChild(c); l.appendChild(el('span', null, m.name)); p.appendChild(l); });
+    var msg = el('p', 'small'); p.appendChild(msg);
+    var row = el('div', 'row'); p.appendChild(row);
+    var go = el('button', 'primary', 'Start chat'); row.appendChild(go);
+    go.addEventListener('click', function () {
+      var ids = boxes.filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
+      if (!ids.length) { msg.textContent = words('pick-someone'); return; }
+      api('POST', '/api/rooms', { members: ids }).then(function (r) {
+        if (!r.ok) { msg.textContent = words(r.data.error); return; }
+        if (!roomById(r.data.room.id)) S.rooms.unshift(r.data.room);
+        save('rooms', S.rooms); closeSheet(); show('chat'); switchRoom(r.data.room.id);
+      }, function () { msg.textContent = 'Starting a private chat needs a connection.'; });
+    });
+    var c = el('button', 'link', 'Cancel'); c.addEventListener('click', closeSheet); row.appendChild(c);
+    $('sheet').classList.remove('hidden');
+  }
+  function scrollChat() { var b = $('msgs'); b.scrollTop = b.scrollHeight; }
+  function keepMsgs() { save('msgs', { list: S.msgs.filter(function (m) { return alive(m, 'family'); }).slice(-150), oldest: S.oldest }); }
+  function loadChat() {
+    if (S.gs.family == null && S.msgs.length) { S.msgs = []; S.lastSeq = 0; S.oldest = null; }   // a saved copy with no record of deletions: start it fresh
+    var q = [];
+    if (S.lastSeq) q.push('after=' + S.lastSeq);
+    if (S.gs.family != null) q.push('gs=' + S.gs.family);
+    q.push('rfrom=' + (S.msgs.length ? S.msgs[0].seq : 0));
+    return api('GET', '/api/chat' + (q.length ? '?' + q.join('&') : '')).then(function (r) {
+      if (!r.ok) return;
+      if (r.data.reset) { S.msgs = []; S.lastSeq = 0; S.oldest = null; setGS('family', null); return loadChat(); }
+      applyGone('family', r.data.gone);
+      takeRx('family', r.data);
+      if (r.data.gs != null) setGS('family', r.data.gs);
+      setExp('family', r.data.expire);
+      var add = r.data.messages || [];
+      var known = {}; S.msgs.forEach(function (m) { known[m.id] = 1; });
+      add.forEach(function (m) { if (!known[m.id]) S.msgs.push(m); });
+      S.oldest = r.data.oldest;
+      S.msgs = S.msgs.filter(function (m) { return alive(m, 'family'); });
+      if (S.msgs.length) S.lastSeq = S.msgs[S.msgs.length - 1].seq;
+      keepMsgs();
+      if (S.tab === 'chat') safely('chat', function () { var b = $('msgs'), atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 80; drawChat(); if (atBottom || add.length) scrollChat(); });
+    });
+  }
+  $('older').addEventListener('click', function () {
+    var cur = curList(), room = S.room;
+    if (!cur.length) return;
+    api('GET', room ? '/api/rooms/msgs?room=' + encodeURIComponent(room) + '&before=' + cur[0].seq : '/api/chat?before=' + cur[0].seq).then(function (r) {
+      if (!r.ok || room !== S.room) return;
+      var b = $('msgs'), h = b.scrollHeight;
+      if (room) { S.rmsgs[room].list = (r.data.messages || []).concat(S.rmsgs[room].list); S.rmsgs[room].oldest = r.data.oldest; }
+      else { S.msgs = (r.data.messages || []).concat(S.msgs); S.oldest = r.data.oldest; }
+      drawChat(); b.scrollTop = b.scrollHeight - h;
+      (room ? loadRoom(room) : loadChat()).catch(function () {});   // picks up the reactions of the earlier messages too
+    });
+  });
+  function sendChat(p) { if (S.room) { p.room = S.room; queue('rchat', p); } else queue('chat', p); }
+  $('composer').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var t = $('text'), body = t.value.trim();
+    if (S.attach) { sendAttachment(); return; }
+    if (!body) return;
+    t.value = '';
+    sendChat({ id: uid('m-'), body: body });
+    drawChat(); scrollChat();
+  });
+  $('text').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey && window.matchMedia('(pointer: fine)').matches) { e.preventDefault(); $('send').click(); }
+  });
+
+  // pictures: shrink on the phone to at most 1600 px JPEG, which also drops the location data
+  $('photo').addEventListener('click', function () {
+    if (!S.online) { banner('Pictures need a connection. Text messages still work offline.'); return; }
+    $('file').click();
+  });
+  $('file').addEventListener('change', function () {
+    var f = this.files && this.files[0]; this.value = '';
+    if (!f) return;
+    if (isGifFile(f)) {   // 0.5.0: a GIF is sent as it is, so it keeps moving
+      if (f.size > GIF_MAX) { banner(GIF_BIG, true); return; }
+      banner('Sending the GIF\u2026');
+      api('POST', '/api/images', null, asGif(f)).then(function (r) {
+        if (!r.ok) { banner(r.status === 413 ? GIF_BIG : words(r.data.error), true); return; }
+        banner('');
+        sendChat({ id: uid('m-'), body: $('text').value.trim(), image_id: r.data.image_id });
+        $('text').value = '';
+      }, function () { banner('That GIF couldn\u2019t be sent. Try again.', true); });
+      return;
+    }
+    banner('Getting the picture ready\u2026');
+    shrink(f, 1600, 0.82).then(function (blob) {
+      if (blob.size > 1400000) return shrink(f, 1200, 0.7);
+      return blob;
+    }).then(function (blob) {
+      banner('Sending the picture\u2026');
+      return api('POST', '/api/images', null, blob);
+    }).then(function (r) {
+      if (!r.ok) { banner(words(r.data.error), true); return; }
+      banner('');
+      sendChat({ id: uid('m-'), body: $('text').value.trim(), image_id: r.data.image_id });
+      $('text').value = '';
+    }).catch(function () { banner('That picture couldn\u2019t be sent. Try again.', true); });
+  });
+  function shrink(file, max, q) {
+    return (window.createImageBitmap ? createImageBitmap(file, { imageOrientation: 'from-image' }) : Promise.reject())
+      .catch(function () {
+        return new Promise(function (ok, bad) {
+          var img = new Image(), u = URL.createObjectURL(file);
+          img.onload = function () { URL.revokeObjectURL(u); ok(img); };
+          img.onerror = function () { URL.revokeObjectURL(u); bad(new Error('unreadable')); };
+          img.src = u;
+        });
+      }).then(function (src) {
+        var w = src.width, h = src.height, k = Math.min(1, max / Math.max(w, h));
+        var cv = document.createElement('canvas'); cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+        cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height);
+        return new Promise(function (ok, bad) { cv.toBlob(function (b) { b ? ok(b) : bad(new Error('encode')); }, 'image/jpeg', q); });
+      });
+  }
+
+  // ---------------------------------------------------------------- 0.5.0: reactions
+  function takeRx(key, d) {
+    if (!d || d.rfrom == null) return;
+    S.rx[key] = { reacts: d.reacts || {}, receipts: d.receipts || {} };
+    save('rx', S.rx);
+  }
+  function react(m, emoji, on, key, room, msgBox) {
+    var rx = rxOf(key), cur = rx.reacts[m.id] || (rx.reacts[m.id] = {}), lst = cur[emoji] || (cur[emoji] = []);
+    var me = S.me && S.me.id, before = lst.slice();
+    if (on && lst.indexOf(me) < 0) lst.push(me);
+    if (!on) cur[emoji] = lst.filter(function (x) { return x !== me; });
+    closeSheet(); drawChat();
+    api('POST', '/api/chat/react', room ? { id: m.id, room: room, emoji: emoji, on: on } : { id: m.id, emoji: emoji, on: on }).then(function (r) {
+      if (!r.ok) { cur[emoji] = before; banner(words(r.data.error), true); drawChat(); return; }
+      (room ? loadRoom(room) : loadChat()).catch(function () {});
+    }, function () { cur[emoji] = before; drawChat(); banner('Reacting needs a connection.', true); });
+  }
+  function reactWho(m, emoji) {
+    var key = chatKey(), room = S.room, rx = ((rxOf(key).reacts || {})[m.id]) || {};
+    var p = $('panel'); p.textContent = '';
+    p.appendChild(el('h2', null, 'Reactions'));
+    REACTS.forEach(function (x) {
+      var who = rx[x[0]]; if (!who || !who.length) return;
+      var line = el('p', 'whoreact' + (x[0] === emoji ? ' on' : ''), x[1] + '  ' + who.map(nameOf).join(', ')); p.appendChild(line);
+    });
+    var row = el('div', 'row'); p.appendChild(row);
+    if (S.me && rx[emoji] && rx[emoji].indexOf(S.me.id) >= 0) {
+      var rm = el('button', null, 'Remove my ' + REMOJI[emoji]); rm.id = 'unreact';
+      rm.addEventListener('click', function () { react(m, emoji, false, key, room); });
+      row.appendChild(rm);
+    } else if (S.me) {
+      var add = el('button', null, 'Add ' + REMOJI[emoji]); add.id = 'alsoreact';
+      add.addEventListener('click', function () { react(m, emoji, true, key, room); });
+      row.appendChild(add);
+    }
+    var c = el('button', 'link', 'Close'); c.addEventListener('click', closeSheet); row.appendChild(c);
+    $('sheet').classList.remove('hidden');
+  }
+  // ---------------------------------------------------------------- 0.5.0: read receipts
+  function seenSheet(m) {
+    var seen = ((rxOf(chatKey()).receipts || {})[m.id] || []);
+    var p = $('panel'); p.textContent = '';
+    p.appendChild(el('h2', null, 'Seen by'));
+    seen.forEach(function (x) { p.appendChild(el('p', 'seenrow', nameOf(x[0]) + ' \u00b7 ' + etTime(x[1]))); });
+    var others = chatOthers(), ids = seen.map(function (x) { return x[0]; });
+    var not = others.filter(function (o) { return ids.indexOf(o.id) < 0; });
+    if (not.length) p.appendChild(el('p', 'small', 'Not yet: ' + not.map(function (o) { return o.name; }).join(', ') + '. (Someone who turned off read receipts never shows as seen.)'));
+    var c = el('button', 'link', 'Close'); c.addEventListener('click', closeSheet); p.appendChild(el('p')).appendChild(c);
+    $('sheet').classList.remove('hidden');
+  }
+  // "Seen" counts only while this chat is open and on screen: Chat tab, this chat picked, app in front, nothing covering it
+  var seenSent = {}, seenRetry = null;
+  function markSeen() {
+    if (S.tab !== 'chat' || document.hidden || !S.me || S.chatPrefs.receipts === false || !$('sheet').classList.contains('hidden')) return;
+    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    var key = chatKey(), room = S.room, cur = curList(), last = null;
+    for (var i = cur.length - 1; i >= 0; i--) { if (!cur[i].sys && cur[i].seq && cur[i].user_id !== S.me.id) { last = cur[i]; break; } }
+    if (!last || (seenSent[key] || 0) >= last.seq) return;
+    var seq = last.seq; seenSent[key] = seq;
+    api('POST', '/api/chat/seen', room ? { room: room, seq: seq } : { seq: seq }).then(function (r) {
+      if (r.ok && r.data.recorded) return;
+      if (seenSent[key] === seq) seenSent[key] = 0;
+      if (!(r.data && r.data.off) && !seenRetry) seenRetry = setTimeout(function () { seenRetry = null; markSeen(); }, 3000);
+    }, function () { if (seenSent[key] === seq) seenSent[key] = 0; });
+  }
+  // ---------------------------------------------------------------- 0.5.0: copy and paste
+  function copyText(t) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(t).catch(function () { return copyOld(t); });
+    }
+    return copyOld(t);
+  }
+  function copyOld(t) {
+    return new Promise(function (ok, bad) {
+      var ta = el('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.top = '-1000px';
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+      var done = false; try { done = document.execCommand('copy'); } catch (e) { done = false; }
+      document.body.removeChild(ta);
+      done ? ok() : bad(new Error('copy'));
+    });
+  }
+  var GIF_MAX = 10000000, GIF_BIG = 'That GIF is too big (10 MB at most).';
+  function isGifFile(f) { return f && (f.type === 'image/gif' || /\.gif$/i.test(f.name || '')); }
+  function asGif(f) { return f.type === 'image/gif' ? f : new Blob([f], { type: 'image/gif' }); }
+  // Pasting text is left completely to the phone (the normal Paste menu). Only a pasted picture or GIF is caught here:
+  // it is shown above the message box first, and goes when you tap Send (with any text you typed).
+  $('text').addEventListener('paste', function (e) {
+    var cd = e.clipboardData; if (!cd) return;
+    var file = null;
+    for (var i = 0; cd.items && i < cd.items.length; i++) {
+      var it = cd.items[i];
+      if (it.kind === 'file' && /^image\//.test(it.type)) { file = it.getAsFile(); break; }
+    }
+    if (!file && cd.files && cd.files.length && /^image\//.test(cd.files[0].type)) file = cd.files[0];
+    if (!file) return;   // plain text: let it paste normally
+    e.preventDefault();
+    if (!S.online) { banner('Pictures need a connection. Text messages still work offline.'); return; }
+    setAttachment(file);
+  });
+  function setAttachment(file) {
+    if (S.attach && S.attach.url) URL.revokeObjectURL(S.attach.url);
+    S.attach = file ? { file: file, gif: isGifFile(file), url: URL.createObjectURL(file) } : null;
+    var tray = $('attach'); tray.textContent = '';
+    tray.classList.toggle('hidden', !S.attach);
+    if (!S.attach) return;
+    var im = el('img'); im.src = S.attach.url; im.alt = S.attach.gif ? 'GIF ready to send' : 'Picture ready to send'; im.id = 'attachimg'; tray.appendChild(im);
+    tray.appendChild(el('span', 'small', (S.attach.gif ? 'GIF' : 'Picture') + ' ready. Tap Send.'));
+    var x = el('button', 'link', 'Remove'); x.type = 'button'; x.id = 'attachx'; x.addEventListener('click', function () { setAttachment(null); }); tray.appendChild(x);
+  }
+  function sendAttachment() {
+    var a = S.attach; if (!a) return;
+    if (a.gif && a.file.size > GIF_MAX) { banner(GIF_BIG, true); return; }
+    banner(a.gif ? 'Sending the GIF\u2026' : 'Getting the picture ready\u2026');
+    var ready = a.gif ? Promise.resolve(asGif(a.file)) : shrink(a.file, 1600, 0.82).then(function (blob) { return blob.size > 1400000 ? shrink(a.file, 1200, 0.7) : blob; });
+    ready.then(function (blob) { return api('POST', '/api/images', null, blob); }).then(function (r) {
+      if (!r.ok) { banner(r.status === 413 && a.gif ? GIF_BIG : words(r.data.error), true); return; }
+      banner(''); setAttachment(null);
+      sendChat({ id: uid('m-'), body: $('text').value.trim(), image_id: r.data.image_id });
+      $('text').value = ''; drawChat(); scrollChat();
+    }).catch(function () { banner('That picture couldn\u2019t be sent. Try again.', true); });
+  }
+  // ---------------------------------------------------------------- 0.5.0: the family GIF collection (kept only on the Umbrel)
+  function loadGifs() {
+    return api('GET', '/api/gifs').then(function (r) { if (r.ok) S.gifs = r.data.gifs || []; return S.gifs; });
+  }
+  $('gifbtn').addEventListener('click', function () { gifSheet(); });
+  function gifSheet() {
+    var key = chatKey(), room = S.room;
+    var p = $('panel'); p.textContent = '';
+    p.appendChild(el('h2', null, 'Family GIFs'));
+    p.appendChild(el('p', 'small', 'Kept only on your Umbrel, for the family. Tap one to send it' + (room ? ' in this private chat.' : ' to the family chat.') + ' Nothing is searched on the internet.'));
+    var q = inp('search'); q.id = 'gifq'; q.placeholder = 'Filter by label'; q.setAttribute('autocomplete', 'off'); p.appendChild(q);
+    var grid = el('div', 'gifgrid'); grid.id = 'gifgrid'; p.appendChild(grid);
+    var msg = el('p', 'small'); p.appendChild(msg);
+    var addRow = el('div', 'row'); p.appendChild(addRow);
+    var addb = el('button', null, '+ Add a GIF from this phone'); addb.id = 'gifaddbtn'; addb.type = 'button'; addRow.appendChild(addb);
+    var pick = inp('file'); pick.accept = 'image/gif'; pick.className = 'hidden'; pick.id = 'giffile'; addRow.appendChild(pick);
+    var form = el('div', 'gifadd hidden'); p.appendChild(form);
+    var c = el('button', 'link', 'Close'); c.addEventListener('click', closeSheet); p.appendChild(el('p')).appendChild(c);
+    function draw() {
+      grid.textContent = '';
+      var f = q.value.trim().toLowerCase();
+      var list = S.gifs.filter(function (g) { return !f || (g.label || '').toLowerCase().indexOf(f) >= 0; });
+      if (!S.gifs.length) grid.appendChild(el('p', 'small', 'No family GIFs yet. Add one from your phone, or press and hold a GIF in the chat and pick \u201cSave to family GIFs\u201d.'));
+      else if (!list.length) grid.appendChild(el('p', 'small', 'No GIF has that label.'));
+      list.forEach(function (g) {
+        var t = el('div', 'giftile');
+        var b = el('button', 'gifpick'); b.type = 'button'; b.setAttribute('data-gif', g.id); b.setAttribute('aria-label', 'Send ' + (g.label || 'this GIF'));
+        var im = el('img'); im.src = g.image; im.alt = g.label || 'GIF'; im.loading = 'lazy'; b.appendChild(im); t.appendChild(b);
+        t.appendChild(el('span', 'small', g.label || '\u00a0'));
+        b.addEventListener('click', function () {
+          msg.textContent = 'Sending\u2026';
+          api('POST', '/api/gifs/send', room ? { gif: g.id, id: uid('m-'), room: room } : { gif: g.id, id: uid('m-') }).then(function (r) {
+            if (!r.ok) { msg.textContent = words(r.data.error); if (r.data.error === 'gif-gone') loadGifs().then(draw); return; }
+            closeSheet(); (room ? loadRoom(room) : loadChat()).then(scrollChat).catch(function () {});
+          }, function () { msg.textContent = 'Sending a GIF needs a connection.'; });
+        });
+        if (g.can_remove) {
+          var x = el('button', 'link gifx', 'Remove'); x.type = 'button'; x.setAttribute('data-remove', g.id);
+          x.addEventListener('click', function () {
+            if (!confirm('Remove this GIF from the family collection? It is erased from the Umbrel. GIFs already sent in chats stay.')) return;
+            api('POST', '/api/gifs/remove', { id: g.id }).then(function (r) {
+              if (!r.ok) { msg.textContent = words(r.data.error); return; }
+              loadGifs().then(draw);
+            }, function () { msg.textContent = 'That needs a connection.'; });
+          });
+          t.appendChild(x);
+        }
+        grid.appendChild(t);
+      });
+    }
+    q.addEventListener('input', draw);
+    addb.addEventListener('click', function () { if (!S.online) { msg.textContent = 'That needs a connection.'; return; } pick.click(); });
+    pick.addEventListener('change', function () {
+      var f = pick.files && pick.files[0]; pick.value = '';
+      if (!f) return;
+      if (!isGifFile(f)) { msg.textContent = words('gif-only'); return; }
+      if (f.size > GIF_MAX) { msg.textContent = GIF_BIG; return; }
+      labelForm(form, f, null);
+    });
+    draw();
+    loadGifs().then(draw, function () { msg.textContent = S.gifs.length ? '' : 'The GIFs need a connection.'; });
+    $('sheet').classList.remove('hidden');
+    function labelForm(box, file) {
+      box.textContent = ''; box.classList.remove('hidden');
+      var u = URL.createObjectURL(file), im = el('img'); im.src = u; im.alt = 'GIF to add'; box.appendChild(im);
+      var l = inp('text', '', 40); l.id = 'giflabel'; l.placeholder = 'Label (optional), e.g. happy dance'; box.appendChild(l);
+      var go = el('button', 'primary', 'Add to family GIFs'); go.id = 'gifadd'; go.type = 'button'; box.appendChild(go);
+      go.addEventListener('click', function () {
+        msg.textContent = 'Adding\u2026';
+        api('POST', '/api/gifs/upload?label=' + encodeURIComponent(l.value.trim()), null, asGif(file)).then(function (r) {
+          if (!r.ok) { msg.textContent = r.status === 413 ? GIF_BIG : words(r.data.error); return; }
+          URL.revokeObjectURL(u); box.classList.add('hidden'); box.textContent = ''; msg.textContent = 'Added.';
+          loadGifs().then(draw);
+        }, function () { msg.textContent = 'That needs a connection.'; });
+      });
+    }
+  }
+  function saveGifForm(m, key, room) {
+    var p = $('panel'); p.textContent = '';
+    p.appendChild(el('h2', null, 'Save to family GIFs'));
+    p.appendChild(el('p', 'small', 'A copy is kept on the Umbrel in the family GIF collection. Everyone in the family can see and send it' + (room ? ' (even though it came from a private chat)' : '') + '.'));
+    var l = inp('text', '', 40); l.id = 'savegiflabel'; l.placeholder = 'Label (optional), e.g. happy dance'; p.appendChild(l);
+    var msg = el('p', 'small'); p.appendChild(msg);
+    var row = el('div', 'row'); p.appendChild(row);
+    var go = el('button', 'primary', 'Save'); go.id = 'savegifgo'; row.appendChild(go);
+    go.addEventListener('click', function () {
+      api('POST', '/api/gifs/save', room ? { id: m.id, room: room, label: l.value.trim() } : { id: m.id, label: l.value.trim() }).then(function (r) {
+        if (!r.ok) { msg.textContent = words(r.data.error); return; }
+        closeSheet(); banner('Saved to family GIFs.'); setTimeout(function () { if ($('banner').textContent === 'Saved to family GIFs.') banner(''); }, 2000);
+      }, function () { msg.textContent = 'That needs a connection.'; });
+    });
+    var c = el('button', 'link', 'Cancel'); c.addEventListener('click', closeSheet); row.appendChild(c);
+    $('sheet').classList.remove('hidden');
+  }
+
+  // ---------------------------------------------------------------- Groceries
+  function drawGrocery() {
+    var open = $('glist'), done = $('gdone'); open.textContent = ''; done.textContent = '';
+    var pendAdds = load('outbox', []).filter(function (j) { return j.kind === 'add'; }).map(function (j) { return j.p; });
+    var pendChecks = {}; load('outbox', []).forEach(function (j) { if (j.kind === 'check') pendChecks[j.p.id] = j.p.checked; });
+    var known = {}; S.items.forEach(function (i) { known[i.id] = 1; });
+    var items = S.items.map(function (i) { return i.id in pendChecks ? Object.assign({}, i, { checked: pendChecks[i.id] }) : i; })
+      .concat(pendAdds.filter(function (p) { return !known[p.id]; }).map(function (p) { return { id: p.id, text: p.text, checked: false, pending: true }; }));
+    var o = items.filter(function (i) { return !i.checked; }), d = items.filter(function (i) { return i.checked; });
+    if (!o.length) open.appendChild(el('p', 'small', 'Nothing on the list. Type above to add something.'));
+    o.forEach(function (i) { open.appendChild(row(i)); });
+    if (d.length) {
+      done.appendChild(el('h3', 'small', 'In the cart'));
+      d.forEach(function (i) { done.appendChild(row(i)); });
+      var b = el('button', null, 'Clear checked items');
+      b.addEventListener('click', function () {
+        api('POST', '/api/grocery/clear-checked').then(function (r) { if (r.ok) loadGrocery(); else banner(words(r.data.error), true); }, function () { banner('Clearing needs a connection.'); });
+      });
+      done.appendChild(el('p')).appendChild(b);
+      done.appendChild(el('p', 'small', 'Cleared items are kept in the app\u2019s history, not deleted.'));
+    }
+  }
+  function row(i) {
+    var r = el('label', 'item' + (i.checked ? ' done' : ''));
+    var cb = el('input'); cb.type = 'checkbox'; cb.checked = !!i.checked;
+    cb.addEventListener('change', function () { queue('check', { id: i.id, checked: cb.checked }); drawGrocery(); });
+    r.appendChild(cb); r.appendChild(el('span', 't', i.text));
+    if (i.added_by && !i.checked) r.appendChild(el('span', 'small', i.added_by));
+    if (i.checked && i.checked_by) r.appendChild(el('span', 'small', i.checked_by));
+    return r;
+  }
+  function loadGrocery() {
+    return api('GET', '/api/grocery').then(function (r) {
+      if (!r.ok) return;
+      S.items = r.data.items || []; save('items', S.items);
+      if (S.tab === 'grocery') safely('grocery', drawGrocery);
+    });
+  }
+  $('addform').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var inp = $('additem');
+    // "milk, eggs, bread" adds three things
+    inp.value.split(/[,\n]/).map(function (s) { return s.trim(); }).filter(Boolean).forEach(function (t) { queue('add', { id: uid('g-'), text: t.slice(0, 120) }); });
+    inp.value = ''; drawGrocery();
+  });
+
+  // ---------------------------------------------------------------- Me sheet (sign out, invite)
+  function closeSheet() { $('sheet').classList.add('hidden'); setTimeout(markSeen, 0); }
+  $('sheet').addEventListener('click', function (e) { if (e.target === $('sheet')) closeSheet(); });
+  $('mebtn').addEventListener('click', function () {
+    var p = $('panel'); p.textContent = '';
+    p.appendChild(el('h2', null, S.me ? S.me.name : 'Me'));
+    p.appendChild(el('p', 'small', S.me && S.me.role === 'admin' ? 'You can invite family members.' : 'Family member'));
+    var install = el('div', 'card'); install.appendChild(el('h2', null, 'Put Family on your Home Screen'));
+    install.appendChild(el('p', 'small', 'In Safari: tap Share, then Add to Home Screen.'));
+    p.appendChild(install);
+    p.appendChild(chatBox());
+    p.appendChild(notifyBox());
+    if (S.me && S.me.role === 'admin') p.appendChild(adminBox());
+    var st = el('p'); var a = el('a', null, 'Status page'); a.href = '/status/'; st.appendChild(a); p.appendChild(st);
+    var out = el('button', null, 'Sign out on this phone');
+    out.addEventListener('click', function () {
+      if (load('outbox', []).length && !confirm('Some changes haven\u2019t been sent yet. Sign out anyway?')) return;
+      pushSub().then(function (sub) { if (sub) return sub.unsubscribe(); }).catch(function () {}).then(function () {
+        api('POST', '/api/auth/logout').then(function () { signedOut(); }, function () { signedOut(); });
+      });
+    });
+    p.appendChild(out);
+    var close = el('button', 'link', 'Close'); close.addEventListener('click', closeSheet); p.appendChild(el('p')).appendChild(close);
+    var ver = el('p', 'small', 'Family version ' + VERSION); p.appendChild(ver);
+    api('GET', '/api/version').then(function (r) {
+      if (r.ok && r.data.version && r.data.version !== VERSION) ver.textContent = 'Family version ' + VERSION + ' (the Umbrel has ' + r.data.version + '; reload to match)';
+    }, function () {});
+    $('sheet').classList.remove('hidden');
+  });
+  function adminBox() {
+    var box = el('div', 'card'); box.appendChild(el('h2', null, 'Invite someone'));
+    box.appendChild(el('p', 'small', 'Makes a one-time code that works for 3 days. Give it to them in person. On their iPhone: Add to Home Screen first, open the icon, then type the code.'));
+    var name = el('input'); name.type = 'text'; name.placeholder = 'Their name (for example Katie)'; name.maxLength = 40;
+    var role = el('select'); [['member', 'Family member'], ['admin', 'Admin (can invite others)']].forEach(function (o) { var op = el('option', null, o[1]); op.value = o[0]; role.appendChild(op); });
+    var go = el('button', 'primary', 'Make a code'), out = el('div');
+    go.addEventListener('click', function () {
+      api('POST', '/api/family/code', { name: name.value.trim(), role: role.value }).then(function (r) {
+        out.textContent = '';
+        if (!r.ok) { out.appendChild(el('p', null, words(r.data.error))); return; }
+        name.value = '';
+        out.appendChild(el('p', null, 'Code for ' + r.data['for'] + ' (works once, until ' + r.data.expires_et + '):'));
+        out.appendChild(el('div', 'code', r.data.code));
+        if (r.data.link) {
+          out.appendChild(el('p', 'small', 'Or send them this link:'));
+          out.appendChild(el('div', 'code small', r.data.link));
+        }
+      }, function () { out.textContent = 'Inviting needs a connection.'; });
+    });
+    box.appendChild(name); box.appendChild(el('div', 'row')).appendChild(role); box.appendChild(go); box.appendChild(out);
+    var mem = el('div'); box.appendChild(el('h2', null, 'Family members')); box.appendChild(mem);
+    api('GET', '/api/family/members').then(function (r) {
+      if (!r.ok) return;
+      r.data.members.forEach(function (m) {
+        var line = el('div', 'row');
+        line.appendChild(el('span', null, m.name + (m.role === 'admin' ? ' (admin)' : '') + (m.disabled ? ' \u2014 turned off' : '') + ' \u00b7 ' + m.devices + ' device(s)'));
+        if (S.me && m.id !== S.me.id) {
+          var b = el('button', 'link', m.disabled ? 'Turn back on' : 'Turn off');
+          b.addEventListener('click', function () {
+            if (!m.disabled && !confirm('Turn off ' + m.name + '? They are signed out everywhere. Their messages stay.')) return;
+            api('POST', '/api/family/' + (m.disabled ? 'enable' : 'disable'), { user_id: m.id }).then(function () { closeSheet(); $('mebtn').click(); });
+          });
+          line.appendChild(b);
+        }
+        mem.appendChild(line);
+      });
+    }, function () {});
+    return box;
+  }
+
+
+  // ---------------------------------------------------------------- dates (the Umbrel decides "today" in Eastern Time)
+  var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  function pd(day) { var a = day.split('-'); return new Date(+a[0], +a[1] - 1, +a[2]); }
+  function ds(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function todayStr() { var t = load('today', null); return (t && t.today) || ds(new Date()); }
+  function t12(hhmm) { var h = +hhmm.slice(0, 2), m = hhmm.slice(3); return (h % 12 || 12) + ':' + m + ' ' + (h < 12 ? 'AM' : 'PM'); }
+  function timeText(e) { return e.start_time ? t12(e.start_time) + (e.end_time ? '\u2013' + t12(e.end_time) : '') : 'All day'; }
+  function dayName(day, today) {
+    var d = pd(day), t = pd(today || todayStr()), diff = Math.round((d - t) / 86400000);
+    if (diff === 0) return 'Today'; if (diff === 1) return 'Tomorrow'; if (diff === -1) return 'Yesterday';
+    return DOW[d.getDay()] + ' ' + MON[d.getMonth()].slice(0, 3) + ' ' + d.getDate();
+  }
+  function memberSelect(value, noneText) {
+    var s = el('select'); var o = el('option', null, noneText); o.value = ''; s.appendChild(o);
+    (S.members || []).forEach(function (m) { var x = el('option', null, m.name); x.value = m.id; s.appendChild(x); });
+    s.value = value || ''; return s;
+  }
+  // multi-day: "Fri Dec 18 \u2013 Sun Dec 20"; an event that already started says "until Sun Dec 20"
+  function whenText(e, today) {
+    today = today || todayStr();
+    if (e.end_day && e.end_day > e.day) {
+      if (e.day < today) return 'Until ' + dayName(e.end_day, today);
+      return dayName(e.day, today) + ' \u2013 ' + dayName(e.end_day, today) + (e.start_time ? ', from ' + t12(e.start_time) : '');
+    }
+    return dayName(e.day, today) + ' \u00b7 ' + timeText(e);
+  }
+  function lastDay(e) { return e.end_day && e.end_day > e.day ? e.end_day : e.day; }
+  function privText(e) { return e.private && e.visible_names ? ' \u00b7 only ' + e.visible_names.join(', ') : ''; }
+  // "Who can see it": Everyone (the default) or particular people. You are always included.
+  function visPicker(form, current, label) {
+    var wrap = el('div', 'vis');
+    form.appendChild(el('label', 'f', label || 'Who can see it')); form.appendChild(wrap);
+    var sel = el('select'); [['all', 'Everyone in the family'], ['some', 'Only people I pick']].forEach(function (o) { var x = el('option', null, o[1]); x.value = o[0]; sel.appendChild(x); });
+    sel.value = current && current.length ? 'some' : 'all'; wrap.appendChild(sel);
+    var people = el('div', 'people'); wrap.appendChild(people);
+    var boxes = [];
+    (S.members || []).forEach(function (m) {
+      var mine = S.me && m.id === S.me.id;
+      var l = el('label', 'check'), c = inp('checkbox'); c.value = m.id;
+      c.checked = mine || !!(current && current.indexOf(m.id) >= 0); if (mine) c.disabled = true;
+      boxes.push(c); l.appendChild(c); l.appendChild(el('span', null, mine ? m.name + ' (you)' : m.name)); people.appendChild(l);
+    });
+    var hint = el('p', 'small', 'Nobody else is told about it, and it won\u2019t show on their Today screen.'); people.appendChild(hint);
+    function sync() { people.classList.toggle('hidden', sel.value !== 'some'); } sel.addEventListener('change', sync); sync();
+    return { value: function () { return sel.value === 'some' ? boxes.filter(function (c) { return c.checked; }).map(function (c) { return c.value; }) : null; } };
+  }
+  function field(form, label, input) { form.appendChild(el('label', 'f', label)); form.appendChild(input); return input; }
+  function inp(type, value, max) { var i = el('input'); i.type = type; if (value) i.value = value; if (max) i.maxLength = max; return i; }
+
+  // ---------------------------------------------------------------- Calendar
+  function pendingEvents() {
+    var dels = {}, edits = {};
+    load('outbox', []).forEach(function (j) { if (j.kind === 'event_del') dels[j.p.id] = 1; if (j.kind === 'event') edits[j.p.id] = j.p; });
+    var known = {};
+    var list = S.events.filter(function (e) { return !dels[e.id]; }).map(function (e) {
+      known[e.id] = 1;
+      var p = edits[e.id]; return p ? Object.assign({}, e, p, { all_day: !!p.all_day, start_time: p.all_day ? null : p.start_time }) : e;
+    });
+    Object.keys(edits).forEach(function (id) {
+      if (!known[id] && !dels[id]) { var p = edits[id]; list.push(Object.assign({ pending: true, for_name: '' }, p, { start_time: p.all_day ? null : p.start_time })); }
+    });
+    return list.sort(function (a, b) { return a.day < b.day ? -1 : a.day > b.day ? 1 : (a.start_time || '') < (b.start_time || '') ? -1 : 1; });
+  }
+  function drawCalendar() {
+    if (!S.month) { var t = pd(todayStr()); S.month = new Date(t.getFullYear(), t.getMonth(), 1); S.selDay = null; }
+    var m = S.month, grid = $('mgrid'), today = todayStr(); grid.textContent = '';
+    $('mname').textContent = MON[m.getMonth()] + ' ' + m.getFullYear();
+    DOW.forEach(function (d) { grid.appendChild(el('div', 'dow', d.charAt(0))); });
+    var evs = pendingEvents(), has = {}, span = {};
+    evs.forEach(function (e) {  // a multi-day event marks every one of its days
+      var d0 = pd(e.day), last = lastDay(e);
+      for (var k = 0; k < 70; k++) { var key = ds(new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + k)); if (key > last) break; has[key] = 1; if (last !== e.day) span[key] = 1; }
+    });
+    var start = new Date(m.getFullYear(), m.getMonth(), 1 - m.getDay());
+    for (var i = 0; i < 42; i++) {
+      var d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), key = ds(d);
+      if (i >= 35 && d.getMonth() !== m.getMonth()) break;
+      var b = el('button', 'day' + (d.getMonth() !== m.getMonth() ? ' other' : '') + (key === today ? ' today' : '') + (key === S.selDay ? ' sel' : '') + (has[key] ? ' has' : '') + (span[key] ? ' span' : ''), String(d.getDate()));
+      b.setAttribute('aria-label', key + (has[key] ? ', has events' : ''));
+      (function (k) { b.addEventListener('click', function () { S.selDay = S.selDay === k ? null : k; drawCalendar(); }); })(key);
+      grid.appendChild(b);
+    }
+    var list = $('elist'); list.textContent = '';
+    var first = ds(m), last = ds(new Date(m.getFullYear(), m.getMonth() + 1, 0));
+    var show = evs.filter(function (e) { return S.selDay ? (e.day <= S.selDay && lastDay(e) >= S.selDay) : (e.day <= last && lastDay(e) >= first); });
+    if (S.selDay) {
+      list.appendChild(el('p', 'daylabel', dayName(S.selDay, today)));
+      var add = el('button', 'link', '+ Add on this day'); add.addEventListener('click', function () { eventForm(null, S.selDay); }); list.appendChild(add);
+    }
+    if (!show.length) {
+      if (S.calFail && !S.events.length) {
+        list.appendChild(el('p', null, 'Couldn\u2019t load the calendar' + (S.online ? '.' : ' (no connection).')));
+        var retry = el('button', null, 'Try again'); retry.addEventListener('click', function () { loadEvents().catch(function () {}); }); list.appendChild(retry);
+      } else {
+        list.appendChild(el('p', 'small', S.selDay ? 'Nothing this day.' : 'Nothing on the calendar yet.'));
+      }
+      var addb = el('button', 'primary', 'Add an event'); addb.addEventListener('click', function () { eventForm(null, S.selDay || todayStr()); }); list.appendChild(addb);
+    }
+    var lastLabel = null;
+    show.forEach(function (e) {
+      var label = e.day < first && !S.selDay ? first : e.day;
+      if (!S.selDay && label !== lastLabel) { list.appendChild(el('p', 'daylabel', dayName(label, today))); lastLabel = label; }
+      var multi = e.end_day && e.end_day > e.day;
+      var r = el('div', 'ev'); r.appendChild(el('span', 'when', multi ? (e.start_time && (S.selDay || e.day) === e.day ? t12(e.start_time) : 'All day') : timeText(e)));
+      var w = el('span', 'what', e.title + (e.for_name ? ' \u00b7 for ' + e.for_name : '') + (e.pending ? ' (sending\u2026)' : ''));
+      if (multi) { w.appendChild(el('br')); w.appendChild(el('span', 'small', dayName(e.day, today) + ' \u2013 ' + dayName(e.end_day, today))); }
+      if (e.private && e.visible_names) { w.appendChild(el('br')); w.appendChild(el('span', 'priv', 'Only ' + e.visible_names.join(', '))); }
+      if (e.note) { w.appendChild(el('br')); w.appendChild(el('span', 'small', e.note)); }
+      r.appendChild(w);
+      r.addEventListener('click', function () { eventForm(e); });
+      list.appendChild(r);
+    });
+  }
+  function loadEvents() {
+    var t = pd(todayStr()), base = S.month || new Date(t.getFullYear(), t.getMonth(), 1);
+    var from = ds(new Date(base.getFullYear(), base.getMonth() - 1, 1)), to = ds(new Date(base.getFullYear(), base.getMonth() + 3, 0));
+    return api('GET', '/api/events?from=' + from + '&to=' + to).then(function (r) {
+      S.calFail = !r.ok;
+      if (r.ok) { S.events = r.data.events || []; save('events', S.events); }
+      if (S.tab === 'calendar') safely('calendar', drawCalendar);
+    }, function (e) { S.calFail = true; if (S.tab === 'calendar') safely('calendar', drawCalendar); throw e; });
+  }
+  $('mprev').addEventListener('click', function () { S.month = new Date(S.month.getFullYear(), S.month.getMonth() - 1, 1); S.selDay = null; drawCalendar(); loadEvents().catch(function () {}); });
+  $('mnext').addEventListener('click', function () { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + 1, 1); S.selDay = null; drawCalendar(); loadEvents().catch(function () {}); });
+  $('addevent').addEventListener('click', function () { eventForm(null, S.selDay || todayStr()); });
+  function eventForm(e, day) {
+    var p = $('panel'); p.textContent = '';
+    p.appendChild(el('h2', null, e ? 'Edit event' : 'New event'));
+    var f = el('div', 'form'); p.appendChild(f);
+    var title = field(f, 'What', inp('text', e && e.title, 120));
+    var date = field(f, 'Date', inp('date', e ? e.day : day));
+    var multiLab = el('label', 'check'); var multi = inp('checkbox'); multi.checked = !!(e && e.end_day && e.end_day > e.day);
+    multiLab.appendChild(multi); multiLab.appendChild(el('span', null, 'More than one day')); f.appendChild(multiLab);
+    var endWrap = el('div'); f.appendChild(endWrap);
+    var endDate = field(endWrap, 'Last day', inp('date', e && e.end_day));
+    function syncMulti() { endWrap.classList.toggle('hidden', !multi.checked); if (multi.checked && !endDate.value) endDate.value = date.value; }
+    multi.addEventListener('change', syncMulti); syncMulti();
+    var allLab = el('label', 'check'); var all = inp('checkbox'); all.checked = e ? !e.start_time : false;
+    allLab.appendChild(all); allLab.appendChild(el('span', null, 'All day')); f.appendChild(allLab);
+    var times = el('div'); f.appendChild(times);
+    var st = field(times, 'Starts', inp('time', e && e.start_time)); var en = field(times, 'Ends (optional)', inp('time', e && e.end_time));
+    var alert = field(f, 'Alert', el('select'));
+    [['none', 'None'], ['at', 'At the time of the event'], ['15m', '15 minutes before'], ['1h', '1 hour before'], ['1d', '1 day before']].forEach(function (o) { var x = el('option', null, o[1]); x.value = o[0]; alert.appendChild(x); });
+    alert.value = (e && e.alert) || '1h';
+    var alertHint = el('p', 'small', 'All-day events alert at 8:00 AM on the day (or the day before). Only people who can see the event get it.'); f.appendChild(alertHint);
+    function sync() { times.classList.toggle('hidden', all.checked); } all.addEventListener('change', sync); sync();
+    var who = field(f, 'Who it\u2019s for', memberSelect(e && e.for_user, 'Everyone'));
+    var vis = visPicker(f, e && e.visible_to);
+    var note = field(f, 'Note (optional)', el('textarea')); note.maxLength = 1000; note.rows = 2; if (e && e.note) note.value = e.note;
+    var msg = el('p', 'small'); p.appendChild(msg);
+    var row = el('div', 'row'); p.appendChild(row);
+    var ok = el('button', 'primary', 'Save'); row.appendChild(ok);
+    ok.addEventListener('click', function () {
+      if (!title.value.trim()) { msg.textContent = words('empty-title'); return; }
+      if (!date.value) { msg.textContent = words('bad-day'); return; }
+      if (!all.checked && !st.value) { msg.textContent = 'Pick a start time, or tick All day.'; return; }
+      var endDay = multi.checked && endDate.value && endDate.value !== date.value ? endDate.value : null;
+      if (endDay && endDay < date.value) { msg.textContent = words('end-day-before-start'); return; }
+      if (!endDay && !all.checked && en.value && en.value <= st.value) { msg.textContent = words('end-before-start'); return; }
+      var v = vis.value();
+      if (v && who.value && v.indexOf(who.value) < 0) v.push(who.value);  // the person it's for can always see it
+      var names = v ? (S.members || []).filter(function (m) { return v.indexOf(m.id) >= 0 || (S.me && m.id === S.me.id); }).map(function (m) { return m.name; }) : null;
+      queue('event', { id: e ? e.id : uid('e-'), title: title.value.trim(), day: date.value, end_day: endDay, all_day: all.checked,
+        start_time: all.checked ? null : st.value, end_time: all.checked ? null : (en.value || null), for_user: who.value || null, note: note.value.trim(),
+        alert: alert.value, visible_to: v, 'private': !!v, visible_names: names });
+      var d = pd(date.value); S.month = new Date(d.getFullYear(), d.getMonth(), 1);
+      closeSheet(); drawCalendar();
+    });
+    if (e && !e.pending) {
+      var del = el('button', null, 'Delete');
+      del.addEventListener('click', function () {
+        if (!confirm('Delete \u201c' + e.title + '\u201d from the calendar?')) return;
+        queue('event_del', { id: e.id }); closeSheet(); drawCalendar();
+      });
+      row.appendChild(del);
+    }
+    var c = el('button', 'link', 'Cancel'); c.addEventListener('click', closeSheet); row.appendChild(c);
+    $('sheet').classList.remove('hidden');
+  }
+
+  // ---------------------------------------------------------------- Reminders
+  function pendingRems() {
+    var dels = {}, edits = {}, done = {};
+    load('outbox', []).forEach(function (j) {
+      if (j.kind === 'rem_del') dels[j.p.id] = 1; if (j.kind === 'rem') edits[j.p.id] = j.p; if (j.kind === 'rem_done') done[j.p.id] = j.p.done;
+    });
+    var known = {};
+    var list = S.rems.filter(function (r) { return !dels[r.id]; }).map(function (r) {
+      known[r.id] = 1; var x = edits[r.id] ? Object.assign({}, r, edits[r.id]) : r;
+      return r.id in done ? Object.assign({}, x, { done: done[r.id] }) : x;
+    });
+    Object.keys(edits).forEach(function (id) { if (!known[id] && !dels[id]) list.push(Object.assign({ pending: true }, edits[id])); });
+    return list.filter(function (r) { return !r.done; }).sort(function (a, b) {
+      var ka = a.due_day + (a.due_time || '08:00'), kb = b.due_day + (b.due_time || '08:00'); return ka < kb ? -1 : 1;
+    });
+  }
+  function remRow(r, compact) {
+    var w = el('label', 'item' + (r.done ? ' done' : '') + (r.overdue ? ' overdue' : ''));
+    var cb = inp('checkbox'); cb.checked = !!r.done;
+    cb.addEventListener('change', function () { queue('rem_done', { id: r.id, done: cb.checked }); drawRems(); if (S.tab === 'today') loadToday().catch(function () {}); });
+    w.appendChild(cb);
+    var t = el('span', 't', r.title);
+    var bits = [dayName(r.due_day) + (r.due_time ? ', ' + t12(r.due_time) : '')];
+    if (r.assignee_name) bits.push('for ' + r.assignee_name);
+    if (r.private && r.visible_names) bits.push(r.visible_names.length === 1 ? 'just me' : 'only ' + r.visible_names.join(', '));
+    else if (r.scope === 'personal' && !r.visible_names) bits.push('just me');
+    if (r.repeat && r.repeat !== 'none') bits.push('repeats ' + r.repeat);
+    if (r.nag && r.nag !== 'off') bits.push('reminds again ' + ({ '15m': 'every 15 min', '1h': 'every hour', '1d': 'every day' })[r.nag]);
+    if (r.done && r.done_name) bits.push('done by ' + r.done_name);
+    t.appendChild(el('br')); t.appendChild(el('span', 'small due', bits.join(' \u00b7 ') + (r.pending ? ' (sending\u2026)' : '')));
+    w.appendChild(t);
+    if (!compact && !r.pending) {
+      var ed = el('button', 'link', 'Edit'); ed.addEventListener('click', function (ev) { ev.preventDefault(); remForm(r); }); w.appendChild(ed);
+    }
+    return w;
+  }
+  function drawRems() {
+    var box = $('rlist'); box.textContent = '';
+    $('showdone').textContent = S.showDone ? 'Hide done' : 'Show done';
+    var list = pendingRems();
+    if (!list.length) {
+      if (S.remFail && !S.rems.length) {
+        box.appendChild(el('p', null, 'Couldn\u2019t load reminders' + (S.online ? '.' : ' (no connection).')));
+        var retry = el('button', null, 'Try again'); retry.addEventListener('click', function () { loadRems().catch(function () {}); }); box.appendChild(retry);
+      } else {
+        box.appendChild(el('p', 'small', 'No reminders yet.'));
+      }
+      var addb = el('button', 'primary', 'Add a reminder'); addb.addEventListener('click', function () { remForm(null); }); box.appendChild(addb);
+    }
+    list.forEach(function (r) { box.appendChild(remRow(r)); });
+    if (S.showDone) {
+      box.appendChild(el('h3', 'small', 'Done'));
+      if (!S.done.length) box.appendChild(el('p', 'small', 'Nothing done yet.'));
+      S.done.forEach(function (r) { box.appendChild(remRow(r)); });
+    }
+  }
+  function loadRems() {
+    var a = api('GET', '/api/reminders').then(function (r) { S.remFail = !r.ok; if (r.ok) { S.rems = r.data.reminders || []; save('rems', S.rems); } },
+      function (e) { S.remFail = true; throw e; });
+    var b = S.showDone ? api('GET', '/api/reminders?show=done').then(function (r) { if (r.ok) S.done = r.data.reminders || []; }) : Promise.resolve();
+    return Promise.all([a, b]).then(function () { if (S.tab === 'reminders') safely('reminders', drawRems); },
+      function (e) { if (S.tab === 'reminders') safely('reminders', drawRems); throw e; });
+  }
+  $('showdone').addEventListener('click', function () { S.showDone = !S.showDone; drawRems(); loadRems().catch(function () {}); });
+  $('addrem').addEventListener('click', function () { remForm(null); });
+  function remForm(r) {
+    var p = $('panel'); p.textContent = '';
+    p.appendChild(el('h2', null, r ? 'Edit reminder' : 'New reminder'));
+    var f = el('div', 'form'); p.appendChild(f);
+    var title = field(f, 'Remind about', inp('text', r && r.title, 120));
+    var date = field(f, 'Day', inp('date', r ? r.due_day : todayStr()));
+    var time = field(f, 'Time (optional; without one it\u2019s due at 8:00 AM)', inp('time', r && r.due_time));
+    var repeat = field(f, 'Repeat', el('select'));
+    [['none', 'Never'], ['daily', 'Every day'], ['weekly', 'Every week'], ['monthly', 'Every month']].forEach(function (o) { var x = el('option', null, o[1]); x.value = o[0]; repeat.appendChild(x); });
+    repeat.value = (r && r.repeat) || 'none';
+    var nag = field(f, 'Remind again until it\u2019s done', el('select'));
+    [['off', 'Off'], ['15m', 'Every 15 minutes'], ['1h', 'Every hour'], ['1d', 'Every day']].forEach(function (o) { var x = el('option', null, o[1]); x.value = o[0]; nag.appendChild(x); });
+    nag.value = (r && r.nag) || 'off';
+    f.appendChild(el('p', 'small', '\u201cRemind again\u201d stays quiet overnight (10 PM to 7 AM). Ticking off a repeating reminder makes the next one.'));
+    var who = field(f, 'Who should do it (optional)', memberSelect(r && r.assignee, 'Anyone'));
+    var cur = r ? (r.visible_to || (r.scope === 'personal' && S.me ? [S.me.id] : null)) : null;
+    var vis = visPicker(f, cur);
+    var note = field(f, 'Note (optional)', el('textarea')); note.maxLength = 1000; note.rows = 2; if (r && r.note) note.value = r.note;
+    var msg = el('p', 'small'); p.appendChild(msg);
+    var row = el('div', 'row'); p.appendChild(row);
+    var ok = el('button', 'primary', 'Save'); row.appendChild(ok);
+    ok.addEventListener('click', function () {
+      if (!title.value.trim()) { msg.textContent = words('empty-title'); return; }
+      if (!date.value) { msg.textContent = words('bad-day'); return; }
+      var v = vis.value();
+      if (v && who.value && v.indexOf(who.value) < 0) v.push(who.value);  // whoever should do it can always see it
+      var names = v ? (S.members || []).filter(function (m) { return v.indexOf(m.id) >= 0 || (S.me && m.id === S.me.id); }).map(function (m) { return m.name; }) : null;
+      queue('rem', { id: r ? r.id : uid('r-'), title: title.value.trim(), due_day: date.value, due_time: time.value || null,
+        visible_to: v, assignee: who.value || null, note: note.value.trim(), repeat: repeat.value, nag: nag.value,
+        'private': !!v, visible_names: names });
+      closeSheet(); drawRems();
+    });
+    if (r) {
+      var del = el('button', null, 'Delete');
+      del.addEventListener('click', function () { if (!confirm('Delete this reminder?')) return; queue('rem_del', { id: r.id }); closeSheet(); drawRems(); });
+      row.appendChild(del);
+    }
+    var c = el('button', 'link', 'Cancel'); c.addEventListener('click', closeSheet); row.appendChild(c);
+    $('sheet').classList.remove('hidden');
+  }
+
+  // ---------------------------------------------------------------- 0.5.0: chat choices that aren't notifications
+  function chatBox() {
+    var box = el('div', 'card'); box.appendChild(el('h2', null, 'Chat'));
+    var l = el('label', 'check'), c = inp('checkbox'); c.id = 'pref-receipts'; c.checked = S.chatPrefs.receipts !== false;
+    l.appendChild(c); l.appendChild(el('span', null, 'Send read receipts')); box.appendChild(l);
+    var msg = el('p', 'small', 'When this is on, people see “Seen” under their message once you’ve had the chat open. You always see theirs.');
+    box.appendChild(msg);
+    c.addEventListener('change', function () {
+      api('POST', '/api/me/prefs', { receipts: c.checked }).then(function (r) {
+        if (!r.ok) { msg.textContent = words(r.data.error); c.checked = !c.checked; return; }
+        S.chatPrefs = r.data.chat_prefs; save('cprefs', S.chatPrefs);
+      }, function () { msg.textContent = 'That needs a connection.'; c.checked = !c.checked; });
+    });
+    return box;
+  }
+
+  // ---------------------------------------------------------------- phone notifications
+  // No notifications while you are using the app: the Umbrel skips this phone while the app is on screen
+  // (heartbeat above), and the service worker double-checks. Nothing to set.
+  function standalone() { return window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches; }
+  function isIOS() { return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+  function pushSupported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+  function pushSub() {
+    if (!pushSupported()) return Promise.resolve(null);
+    return navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); });
+  }
+  function keyBytes(b64) {
+    var s = (b64 + '===='.slice((b64.length + 3) % 4 + 1)).replace(/-/g, '+').replace(/_/g, '/');
+    var raw = atob(s), out = new Uint8Array(raw.length); for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out;
+  }
+  function notifyBox() {
+    var box = el('div', 'card'); box.appendChild(el('h2', null, 'Phone notifications'));
+    var status = el('p'); box.appendChild(status);
+    var btns = el('div', 'row'); box.appendChild(btns);
+    var msg = el('p', 'small'); box.appendChild(msg);
+    var prefsBox = el('div'); box.appendChild(prefsBox);
+    box.appendChild(el('p', 'small', 'Notifications don\u2019t pop up while you\u2019re using Family. They come when the app is closed or in the background.'));
+    function setStatus(on, extra) {
+      status.textContent = ''; status.appendChild(el('span', null, 'On this phone: '));
+      status.appendChild(el('span', 'onoff' + (on ? ' on' : ''), on ? 'ON' : 'OFF'));
+      if (extra) status.appendChild(el('span', 'small', ' \u00b7 ' + extra));
+    }
+    function button(text, cls, fn) { var b = el('button', cls, text); b.addEventListener('click', fn); btns.appendChild(b); return b; }
+    function drawPrefs(pr) {
+      prefsBox.textContent = '';
+      function save1(body) { api('POST', '/api/push/prefs', body).then(function (r) { if (!r.ok) msg.textContent = words(r.data.error); }, function () { msg.textContent = 'That needs a connection.'; }); }
+      function tick(key, text) {
+        var l = el('label', 'check'), c = inp('checkbox'); c.checked = !!pr[key]; c.setAttribute('data-pref', key);
+        c.addEventListener('change', function () { var b = {}; b[key] = c.checked; save1(b); });
+        l.appendChild(c); l.appendChild(el('span', null, text)); prefsBox.appendChild(l);
+      }
+      prefsBox.appendChild(el('p', 'prefgroup', 'Chat'));
+      tick('chat', 'New messages (family chat and your private chats)');
+      tick('reactions', 'Reactions to my messages');
+      tick('preview', 'Show the message text (otherwise just who sent it)');
+      prefsBox.appendChild(el('p', 'prefgroup', 'Calendar'));
+      tick('calendar', 'When someone adds an event');
+      tick('cal_alerts', 'Alerts before events start');
+      prefsBox.appendChild(el('p', 'prefgroup', 'Reminders'));
+      tick('reminders', 'When a reminder is due (and \u201cremind again\u201d)');
+      prefsBox.appendChild(el('p', 'prefgroup', 'Groceries'));
+      var g = el('select'); g.id = 'pref-grocery';
+      [['each', 'Every item someone adds'], ['daily', 'One summary a day'], ['off', 'Off']].forEach(function (o) { var x = el('option', null, o[1]); x.value = o[0]; g.appendChild(x); });
+      g.value = pr.grocery || 'daily'; prefsBox.appendChild(g);
+      var tw = el('div'); var tl = el('label', 'f', 'Summary time'); var t = inp('time', pr.grocery_time || '17:00'); t.id = 'pref-grocery-time';
+      tw.appendChild(tl); tw.appendChild(t); prefsBox.appendChild(tw);
+      if (S.me && S.me.role === 'admin') {
+        prefsBox.appendChild(el('p', 'prefgroup', 'Caretaker alerts (admins)'));
+        var ct = el('select'); ct.id = 'pref-caretaker';
+        [['problems', 'Problems only'], ['all', 'Everything it does'], ['off', 'Off']].forEach(function (o) { var x = el('option', null, o[1]); x.value = o[0]; ct.appendChild(x); });
+        ct.value = pr.caretaker || 'problems'; prefsBox.appendChild(ct);
+        ct.addEventListener('change', function () { save1({ caretaker: ct.value }); });
+        var lp = el('p', 'small', 'A restart, a safety copy that failed, low storage, or something it couldn\u2019t fix. See the full list on the '); var la = el('a', null, 'status page');
+        la.href = '/status/'; la.target = '_blank'; la.rel = 'noopener'; lp.appendChild(la); lp.appendChild(document.createTextNode('.')); prefsBox.appendChild(lp);
+      }
+      prefsBox.appendChild(el('p', 'small', 'The summary only comes if someone else added something new. You\u2019re never told about things you added yourself.'));
+      function syncG() { tw.classList.toggle('hidden', g.value !== 'daily'); } syncG();
+      g.addEventListener('change', function () { syncG(); save1({ grocery: g.value }); });
+      t.addEventListener('change', function () { if (t.value) save1({ grocery_time: t.value }); });
+    }
+    function render() {
+      btns.textContent = ''; msg.textContent = ''; prefsBox.textContent = '';
+      if (!pushSupported() || (isIOS() && !standalone())) {
+        setStatus(false);
+        msg.textContent = isIOS() ? 'On iPhone, notifications only work from the Family icon on your Home Screen. Open Family from that icon, then come back here.'
+          : 'This browser can\u2019t show notifications.';
+        return;
+      }
+      if (Notification.permission === 'denied') {
+        setStatus(false);
+        msg.textContent = 'Notifications are blocked for Family. On iPhone: Settings \u203a Notifications \u203a Family \u203a Allow Notifications. Then come back here.';
+        return;
+      }
+      pushSub().then(function (sub) {
+        if (!sub) return { on: false };
+        return api('POST', '/api/push/state', { endpoint: sub.endpoint }).then(function (r) { return r.ok ? r.data : { on: false }; });
+      }).then(function (st) {
+        setStatus(st.on, st.on && st.helper === 'down' ? 'the Umbrel\u2019s sender is restarting' : '');
+        if (st.on) {
+          button('Send me a test notification', 'primary', function () {
+            msg.textContent = 'Sending\u2026';
+            api('POST', '/api/push/test').then(function (r) {
+              msg.textContent = r.ok ? 'Sent! It should appear in a few seconds (even with the app open).' : words(r.data.error);
+            }, function () { msg.textContent = 'That needs a connection.'; });
+          });
+          button('Turn off', null, function () {
+            pushSub().then(function (sub) {
+              if (!sub) return render();
+              return api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }).then(function () { return sub.unsubscribe(); }).then(render);
+            }).catch(function () { msg.textContent = 'That needs a connection.'; });
+          });
+          drawPrefs(st.prefs || {});
+        } else {
+          button('Turn on notifications', 'primary', turnOn);
+        }
+      }).catch(function () { setStatus(false, 'can\u2019t check right now'); button('Turn on notifications', 'primary', turnOn); });
+    }
+    function turnOn() {
+      msg.textContent = 'Asking\u2026';
+      Notification.requestPermission().then(function (perm) {
+        if (perm !== 'granted') { render(); return; }
+        return api('GET', '/api/push/key').then(function (r) {
+          if (!r.ok) throw new Error(r.data.error || 'not-ready');
+          return navigator.serviceWorker.ready.then(function (reg) {
+            return reg.pushManager.getSubscription().then(function (old) {
+              return old || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(r.data.publicKey) });
+            });
+          });
+        }).then(function (sub) {
+          return api('POST', '/api/push/subscribe', { subscription: sub.toJSON() });
+        }).then(function (r) {
+          if (!r.ok) throw new Error(r.data.error);
+          render();
+        });
+      }).catch(function (e) { msg.textContent = words(e && e.message) ; });
+    }
+    render();
+    return box;
+  }
+
+  // ---------------------------------------------------------------- live updates (long poll) and refresh
+  function refresh() { return Promise.all([loadToday(), loadChat(), loadRooms(), loadGrocery(), loadEvents(), loadRems()]).catch(function () {}); }
+  var polling = false;
+  function poll() {
+    if (polling || document.hidden) return;  // no live connection in the background (the server reads it as "app in use")
+    polling = true;
+    fetch('/api/wait?rev=' + S.rev, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+      if (r.status === 401) { signedOut(); throw new Error('signed-out'); }
+      if (!r.ok) throw new Error('not-ok');
+      return r.json();
+    }).then(function (d) {
+      setOnline(true);
+      polling = false;
+      if (d.rev !== S.rev) { S.rev = d.rev; refresh(); }
+      poll();
+    }).catch(function (e) {
+      polling = false;
+      if (e && e.message === 'signed-out') return;
+      setTimeout(poll, 5000);
+    });
+  }
+  window.addEventListener('online', function () { setOnline(true); poll(); });
+  window.addEventListener('offline', function () { setOnline(false); });
+  // "In use" heartbeat: while the app is on screen it tells the Umbrel every 15 s, so no notifications are sent to
+  // this phone while you're using it (automatic, no setting). Going to the background says so right away.
+  function presence(visible) {
+    try {
+      fetch('/api/presence', { method: 'POST', credentials: 'same-origin', cache: 'no-store', keepalive: true,
+        headers: { 'X-Requested-With': 'family-app', 'Content-Type': 'application/json' }, body: JSON.stringify({ visible: visible }) }).catch(function () {});
+    } catch (e) { /* ignore */ }
+  }
+  setInterval(function () { if (!document.hidden) presence(true); }, 15000);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { presence(true); flush(); refresh(); poll(); setTimeout(markSeen, 1500); } else presence(false);
+  });
+  window.addEventListener('pagehide', function () { presence(false); });
+  setInterval(flush, 15000);
+
+  // ---------------------------------------------------------------- start: show the saved copy first, then fresh data
+  S.me = load('me', null);
+  var cm = load('msgs', null); if (cm) { S.msgs = cm.list || []; S.oldest = cm.oldest; if (S.msgs.length) S.lastSeq = S.msgs[S.msgs.length - 1].seq; }
+  S.items = load('items', []);
+  S.events = load('events', []);
+  S.rems = load('rems', []);
+  S.exp = load('exp', {}); S.gs = load('gs', {}); S.rx = load('rx', {}); S.chatPrefs = load('cprefs', { receipts: true });
+  S.rooms = load('rooms', []); S.rmsgs = load('rmsgs', {}); S.room = load('room', null); if (S.room && !roomById(S.room)) S.room = null;
+  show(({ '#chat': 'chat', '#grocery': 'grocery', '#calendar': 'calendar', '#reminders': 'reminders' })[location.hash] || 'today');
+  if (!document.hidden) presence(true);
+  refresh().then(function () { flush(); poll(); if (location.hash === '#settings') $('mebtn').click(); });
+  window.__famReady = true;
+
+  // ---- always end up on the newest version
+  // (1) the service worker: look for a new one at start and every time the app comes back to the screen
+  var hadController = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+  function composing() { return !$('sheet').classList.contains('hidden') || !!$('text').value || !!S.attach || load('outbox', []).length > 0; }
+  function newerReady(reason) {
+    // a newer app is available: switch to it now, unless something is half-typed or waiting to send
+    if (!composing() && window.famAutoRefreshOnce && window.famAutoRefreshOnce()) return;
+    banner('Family has been updated. Reload to get the new version.', false);
+    var b = $('banner'); var rl = el('button', 'link', 'Reload'); rl.addEventListener('click', function () { window.famWipeAndReload ? window.famWipeAndReload() : location.reload(); }); b.appendChild(document.createTextNode(' ')); b.appendChild(rl);
+  }
+  var swReg = null;
+  function checkForUpdate() {
+    if (swReg) swReg.update().catch(function () {});
+    // (2) compare with the Umbrel's version (also catches a phone that kept the app open in the background)
+    if (navigator.onLine === false) return;
+    fetch('/api/version', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (d && d.version && d.version !== VERSION) newerReady('server');
+    }).catch(function () {});
+  }
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(function (reg) { swReg = reg; reg.update().catch(function () {}); }).catch(function () {});
+    navigator.serviceWorker.addEventListener('controllerchange', function () { if (hadController) newerReady('worker'); hadController = true; });
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) checkForUpdate(); });
+  setTimeout(checkForUpdate, 3000);
+})();

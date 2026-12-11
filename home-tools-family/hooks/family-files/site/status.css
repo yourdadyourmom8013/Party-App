@@ -14,3 +14,6 @@ label { display: block; }
 .code { font: 600 1.4rem ui-monospace, monospace; letter-spacing: .08em; background: #8882; padding: .5rem; border-radius: .5rem; text-align: center; user-select: all; overflow-wrap: anywhere; }
 .code.small { font-size: .85rem; letter-spacing: 0; }
 input[type=checkbox] { width: auto; margin-right: .5rem; }
+#activity h3 { margin: .9rem 0 .2rem; font-size: 1rem; }
+#activity ul { margin: 0; padding-left: 1.1rem; }
+#activity li.prob { color: #b3261e; font-weight: 600; }

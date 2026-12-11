@@ -1,0 +1,131 @@
+:root { color-scheme: light dark; --green: #1f7a35; --bg: #fff; --fg: #111; --muted: #6b6b6b; --line: #8884; --bubble: #eef1ee; --mine: #1f7a35; --card: #f6f7f6; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111; --fg: #eee; --muted: #a0a0a0; --bubble: #262a27; --card: #1b1e1c; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.4 -apple-system, system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+button, input, textarea, select { font: inherit; }
+button { padding: .65rem 1.1rem; border-radius: .7rem; border: 0; background: var(--line); color: inherit; cursor: pointer; }
+button.primary { background: var(--green); color: #fff; }
+button.link { background: none; color: var(--green); padding: .3rem 0; }
+button:disabled { opacity: .5; }
+input[type=text], textarea, select { width: 100%; padding: .65rem .8rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--bg); color: inherit; }
+.small { font-size: .85rem; color: var(--muted); }
+.hidden { display: none !important; }
+.wrap { max-width: 40rem; margin: 0 auto; padding: 1rem; }
+/* app shell */
+.app { display: flex; flex-direction: column; height: 100%; }
+.top { flex: none; display: flex; align-items: center; justify-content: space-between; padding: calc(env(safe-area-inset-top) + .5rem) 1rem .5rem; border-bottom: 1px solid var(--line); }
+.top h1 { font-size: 1.25rem; margin: 0; }
+.banner { background: #fff1c2; color: #5a4300; padding: .5rem 1rem; font-size: .9rem; }
+.banner.bad { background: #ffd9d6; color: #7a0d05; }
+.view { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.tabs { flex: none; margin-top: auto; display: flex; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+.tabs button { flex: 1; background: none; border-radius: 0; padding: .7rem 0 .8rem; color: var(--muted); }
+.tabs button.on { color: var(--green); font-weight: 600; }
+.card { background: var(--card); border-radius: .8rem; padding: .5rem .8rem; margin: 0 0 .6rem; }
+.cardhead { display: flex; align-items: center; justify-content: space-between; }
+.cardhead button.link { padding: .2rem 0 .2rem .6rem; font-size: .9rem; }
+.card p.line { margin: .15rem 0; font-size: .95rem; overflow-wrap: anywhere; }
+.greet { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; margin: .1rem 0 .5rem; }
+.greet h2 { font-size: 1.15rem; margin: 0; }
+p.quiet { margin: .1rem 0 .6rem; font-size: .85rem; color: var(--muted); }
+#today.wrap { padding: .7rem .8rem; }
+.item.pending { opacity: .6; }
+.card h2 { font-size: .98rem; margin: 0 0 .3rem; }
+.cardhead h2 { margin: 0; }
+.card ul { margin: .2rem 0; padding-left: 1.2rem; }
+/* chat */
+.chat { display: flex; flex-direction: column; height: 100%; }
+.msgs { flex: 1; overflow-y: auto; padding: .8rem 1rem; }
+.msg { max-width: 80%; margin: .25rem 0; }
+.msg .who { font-size: .78rem; color: var(--muted); margin: .4rem .3rem .1rem; }
+.msg .b { background: var(--bubble); padding: .5rem .8rem; border-radius: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.mine { margin-left: auto; }
+.msg.mine .who { text-align: right; }
+.msg.mine .b { background: var(--mine); color: #fff; }
+.msg img { display: block; max-width: 100%; height: auto; border-radius: .8rem; margin: .2rem 0; }
+.msg.pending .b { opacity: .6; }
+.composer { display: flex; gap: .4rem; padding: .5rem .6rem; border-top: 1px solid var(--line); align-items: flex-end; }
+.composer textarea { resize: none; min-height: 2.6rem; max-height: 8rem; }
+.composer button { flex: none; }
+/* groceries */
+.add { display: flex; gap: .4rem; margin-bottom: 1rem; }
+.item { display: flex; align-items: center; gap: .8rem; padding: .7rem .2rem; border-bottom: 1px solid var(--line); }
+.item input { width: 1.5rem; height: 1.5rem; flex: none; accent-color: var(--green); }
+.item .t { flex: 1; overflow-wrap: anywhere; }
+.item.done .t { text-decoration: line-through; color: var(--muted); }
+/* sheets */
+.sheet { position: fixed; inset: 0; background: #0007; display: flex; align-items: flex-end; z-index: 10; }
+.sheet .panel { background: var(--bg); width: 100%; max-height: 90%; overflow-y: auto; border-radius: 1rem 1rem 0 0; padding: 1rem 1rem calc(env(safe-area-inset-bottom) + 1rem); }
+.code { font: 600 1.5rem ui-monospace, monospace; letter-spacing: .1em; background: var(--card); padding: .6rem; border-radius: .6rem; text-align: center; user-select: all; }
+.row { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; margin: .4rem 0; }
+/* calendar */
+.monthbar h2 { flex: 1; text-align: center; margin: 0; font-size: 1.1rem; }
+.month { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; margin-bottom: 1rem; }
+.month .dow { text-align: center; font-size: .75rem; color: var(--muted); padding: .2rem 0; }
+.month button.day { padding: .45rem 0 .55rem; border-radius: .5rem; background: none; position: relative; font-size: .95rem; }
+.month button.day.other { color: var(--muted); opacity: .5; }
+.month button.day.today { font-weight: 700; color: var(--green); }
+.month button.day.sel { background: var(--green); color: #fff; }
+.month button.day.has::after { content: ""; position: absolute; left: 50%; bottom: .2rem; width: .3rem; height: .3rem; margin-left: -.15rem; border-radius: 50%; background: currentColor; }
+.ev { display: flex; gap: .7rem; padding: .6rem .2rem; border-bottom: 1px solid var(--line); cursor: pointer; }
+.ev .when { flex: none; width: 5.5rem; color: var(--muted); font-size: .9rem; }
+.ev .what { flex: 1; overflow-wrap: anywhere; }
+.daylabel { margin: 1rem 0 .2rem; font-size: .9rem; font-weight: 600; }
+.item.overdue .due { color: #b3261e; font-weight: 600; }
+label.check { display: flex; gap: .6rem; align-items: center; margin: .5rem 0; }
+label.check input { width: 1.3rem; height: 1.3rem; accent-color: var(--green); }
+input[type=date], input[type=time] { width: 100%; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--bg); color: inherit; }
+.form label.f { display: block; margin: .7rem 0 .2rem; font-size: .9rem; color: var(--muted); }
+.onoff { font-weight: 700; }
+.onoff.on { color: var(--green); }
+.banner button { padding: .2rem .8rem; margin-left: .4rem; font-size: .9rem; }
+.tabs button { font-size: .8rem; }
+/* 0.4.0: private chats, "who can see it", multi-day events */
+.rooms { flex: none; display: flex; gap: .4rem; overflow-x: auto; padding: .45rem .6rem; border-bottom: 1px solid var(--line); }
+.rooms button { flex: none; padding: .35rem .8rem; border-radius: 1rem; font-size: .88rem; white-space: nowrap; }
+.rooms button.on { background: var(--green); color: #fff; }
+.rooms button.new { background: none; color: var(--green); }
+.roomnote { flex: none; margin: 0; padding: .3rem 1rem; font-size: .8rem; color: var(--muted); background: var(--card); }
+.vis { margin: .2rem 0 .3rem; }
+.vis .people { padding-left: .4rem; }
+.vis label.check { margin: .3rem 0; }
+.priv { color: var(--muted); font-size: .8rem; }
+.month button.day.has.span::after { width: 70%; left: 15%; margin-left: 0; height: .2rem; border-radius: .1rem; }
+.prefgroup { margin: .6rem 0 .2rem; font-weight: 600; font-size: .92rem; }
+.form select, .card select { margin-bottom: .2rem; }
+
+/* 0.4.0: delete for everyone, disappearing messages */
+.msg.sys { max-width: 100%; text-align: center; margin: .5rem 0; }
+.msg.sys span { font-size: .8rem; color: var(--muted); }
+.msg .who .more { padding: 0 .4rem; margin-left: .3rem; background: none; color: var(--muted); font-size: 1.1rem; line-height: 1; }
+button.danger { background: #b3261e; color: #fff; }
+.quote { font-style: italic; overflow-wrap: anywhere; }
+.expline { flex: none; margin: 0; padding: 0 .8rem; text-align: right; }
+.expline button { font-size: .8rem; padding: .2rem 0; }
+/* 0.5.0: text fields always allow the phone's own Select / Copy / Paste menu (nothing here turns it off) */
+input, textarea, [contenteditable] { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+/* message bubbles: press and hold opens Family's own menu (React, Copy, Delete) instead of the phone's, like iMessage */
+@media (pointer: coarse) { .msg { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; } }
+.msg img.gif { max-width: 70%; height: auto; }
+.msg .giftag { display: inline-block; font-size: .7rem; font-weight: 700; padding: 0 .3rem; border-radius: .3rem; background: #0006; color: #fff; margin-left: .3rem; vertical-align: top; }
+.reacts { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .3rem; }
+.reacts .pill { padding: .1rem .45rem; border-radius: 1rem; font-size: .85rem; background: var(--bg); color: var(--fg); border: 1px solid var(--line); }
+.reacts .pill.on { border-color: var(--green); font-weight: 600; }
+.msg .seen { display: block; font-size: .75rem; padding: .2rem 0 0; color: inherit; opacity: .85; margin-left: auto; text-align: right; }
+.reactrow { display: flex; justify-content: space-between; gap: .3rem; margin: .4rem 0 .8rem; }
+.reactrow .emoji { font-size: 1.5rem; padding: .35rem .5rem; background: var(--card); border-radius: 1.2rem; }
+.reactrow .emoji.on { outline: 2px solid var(--green); }
+p.whoreact { font-size: 1rem; margin: .3rem 0; }
+p.whoreact.on { font-weight: 600; }
+p.seenrow { margin: .3rem 0; }
+.composer .gifbtn { font-size: .8rem; font-weight: 700; padding: .65rem .55rem; }
+.attach { display: flex; align-items: center; gap: .6rem; padding: .4rem .8rem; border-top: 1px solid var(--line); }
+.attach img { max-height: 4.5rem; max-width: 6rem; border-radius: .5rem; }
+.gifgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr)); gap: .5rem; margin: .6rem 0; max-height: 50vh; overflow-y: auto; }
+.giftile { display: flex; flex-direction: column; align-items: center; gap: .15rem; }
+.giftile .gifpick { padding: 0; background: none; border-radius: .5rem; overflow: hidden; width: 100%; }
+.giftile img { width: 100%; height: 6rem; object-fit: cover; display: block; }
+.giftile .gifx { font-size: .8rem; padding: 0; }
+.gifadd { display: flex; flex-direction: column; gap: .5rem; margin: .5rem 0; }
+.gifadd img { max-height: 8rem; max-width: 60%; border-radius: .5rem; }

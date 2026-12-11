@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.3.0"
+version: "0.5.0"
 tagline: Private family chat, calendar, reminders and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,27 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.5.0: chat reactions (press and hold any message, or tap its three dots, and pick 👍 ❤️ 😂 😮 😢 🙏; tap a
+  reaction to see who; the author is told unless they turn it off under Me). GIFs: send a GIF from your phone and it
+  keeps moving, and a family GIF collection kept only on your Umbrel (the GIF button; nothing is searched on the
+  internet). Read receipts ("Seen by Katie" under your latest message; turn yours off under Me). Copy a message's
+  text from the press-and-hold menu, and paste text, pictures or GIFs into the message box. Deleted or expired
+  messages take their reactions and read receipts with them. A checked copy of the database is saved before the
+  update; nothing is removed by the update itself.
+  0.4.0: private chats (just you and the people you pick) and "Who can see it" on calendar events and reminders
+  (Everyone, or only the people you pick; others aren't told and don't see it on Today). Events can last more
+  than one day and can alert you before they start. Reminders can repeat (daily, weekly, monthly) and remind you
+  again until they're done. Grocery notifications: every item, one summary a day, or off. Choose each kind of
+  notification under Me. Chat: press and hold (or tap the three dots on) your own message to delete it for
+  everyone, and set a chat (family or private) to erase its messages after 1 day, 1 week or 1 month (off by
+  default); deleted messages and their pictures are really removed from the Umbrel. Admins get a plain-English
+  "What the caretaker did" list on the status page and, if they like, a notification when it restarts something
+  or finds a problem (Me > Caretaker alerts). A checked copy of the database is saved before the update; nothing
+  is removed by the update itself.
+  0.3.2: fixes a blank Calendar/Reminders screen that could appear right after an update (the phone kept an old
+  copy of the app's code). The app now always loads its newest code, shows a message with a Reload button instead
+  of a blank page, has a tidier Today screen, and shows its version under Me.
+  Your family data is not touched; the database does not change.
   0.3.0: shared family calendar, reminders (personal or family, with who it's for), and phone notifications
   for reminders, new chat messages and new calendar events (turn them on in Settings from the Home Screen
   icon). No notifications pop up while you are using the app. A checked copy of the database is saved before

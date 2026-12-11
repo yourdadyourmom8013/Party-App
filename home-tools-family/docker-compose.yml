@@ -1,6 +1,6 @@
 version: "3.7"
 
-# Home Tools "Family" app, version 0.3.0 (Phase 3): family chat, grocery list, shared calendar, reminders,
+# Home Tools "Family" app, version 0.4.0: family chat, private chats, grocery list, shared calendar, reminders,
 # Today screen and phone notifications, all behind sign-in, on the Phase 1 safety net (watchdog + snapshots + status page + approvals) and the local-only AI
 # explainer that uses the Umbrel's own Ollama app.
 # The app's code lives in hooks/family-files/ because Umbrel's Update button re-copies only this file,

@@ -15,7 +15,7 @@ import sys
 import time
 
 DATA = os.environ.get("FAMILY_DATA", "/data")
-VERSION = "0.3.0"
+VERSION = "0.5.0"
 
 
 def p(*parts):
@@ -59,6 +59,15 @@ def eastern_str(ts):
     d = eastern(ts)
     hour = d.hour % 12 or 12
     return f"{d.strftime('%a %b')} {d.day}, {d.year}, {hour}:{d.minute:02d} {'AM' if d.hour < 12 else 'PM'} ET"
+
+
+def et_ts(day, hhmm):
+    """Eastern-Time wall clock (YYYY-MM-DD, HH:MM) -> epoch seconds (handles daylight saving without a tz database)."""
+    hh, mm = map(int, hhmm.split(":"))
+    naive = datetime.datetime.combine(datetime.date.fromisoformat(day), datetime.time(hh, mm))
+    base = (naive - datetime.datetime(1970, 1, 1)).total_seconds()
+    off = eastern_offset_hours(base + 5 * 3600)
+    return base - off * 3600
 
 
 # ---- files ----
@@ -133,6 +142,25 @@ def events_append(kind, message, **fields):
     ensure_dir(os.path.dirname(path))
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, sort_keys=True) + "\n")
+    try:  # 0.4.0: noteworthy events also become a phone alert for admins (the api decides who and how often)
+        import activity
+        activity.queue_alert(rec)
+    except Exception:
+        pass
+
+
+def good_copies():
+    """How many checked database copies are kept (counts only; used for "(4 kept)" on the status page)."""
+    n = 0
+    try:
+        for name in os.listdir(p("snapshots")):
+            if name.endswith(".json"):
+                m = read_json(os.path.join(p("snapshots"), name))
+                if m and m.get("ok") and m.get("file"):
+                    n += 1
+    except OSError:
+        pass
+    return n
 
 
 def events_tail(n=25):

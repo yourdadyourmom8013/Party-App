@@ -66,6 +66,63 @@ CREATE TABLE IF NOT EXISTS notify_prefs (
   reminders INTEGER NOT NULL DEFAULT 1, preview INTEGER NOT NULL DEFAULT 0,
   updated REAL NOT NULL);
 """,
+    # 0.4.0: privacy ("who can see it"), multi-day events, event alerts, repeating reminders, "remind again",
+    # private chats, grocery notifications. ADD-ONLY: new nullable columns and new tables. The 0.3.x code ignores
+    # every one of them (tested), and private chat messages live in their own tables, which older code never reads.
+    # ALTER TABLE ... ADD COLUMN is not "IF NOT EXISTS" in SQLite, so the whole version runs in one transaction
+    # (all or nothing) and is recorded; it never runs twice.
+    4: """
+ALTER TABLE events ADD COLUMN end_day TEXT;
+ALTER TABLE events ADD COLUMN alert TEXT;
+ALTER TABLE events ADD COLUMN visible_to TEXT;
+ALTER TABLE reminders ADD COLUMN visible_to TEXT;
+ALTER TABLE reminders ADD COLUMN repeat TEXT;
+ALTER TABLE reminders ADD COLUMN nag TEXT;
+ALTER TABLE reminders ADD COLUMN nag_last REAL;
+ALTER TABLE reminders ADD COLUMN next_id TEXT;
+ALTER TABLE reminders ADD COLUMN anchor_day INTEGER;
+ALTER TABLE messages ADD COLUMN sys INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS sent_alerts (
+  kind TEXT NOT NULL, item_id TEXT NOT NULL, fire_key TEXT NOT NULL, sent REAL NOT NULL,
+  PRIMARY KEY (kind, item_id, fire_key));
+CREATE TABLE IF NOT EXISTS rooms (
+  id TEXT PRIMARY KEY, created_by TEXT NOT NULL, created REAL NOT NULL, member_key TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS room_members (
+  room_id TEXT NOT NULL, user_id TEXT NOT NULL, added REAL NOT NULL, PRIMARY KEY (room_id, user_id));
+CREATE INDEX IF NOT EXISTS room_members_user ON room_members (user_id);
+CREATE TABLE IF NOT EXISTS room_messages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, room_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '', image_id TEXT, created REAL NOT NULL, sys INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS room_messages_room ON room_messages (room_id, seq);
+CREATE TABLE IF NOT EXISTS chat_settings (
+  chat_id TEXT PRIMARY KEY, expire TEXT NOT NULL DEFAULT 'off', updated REAL NOT NULL, updated_by TEXT);
+CREATE TABLE IF NOT EXISTS chat_gone (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, msg_id TEXT NOT NULL, gone REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS chat_gone_chat ON chat_gone (chat_id, seq);
+CREATE TABLE IF NOT EXISTS image_uploads (
+  image_id TEXT NOT NULL, user_id TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY (image_id, user_id));
+CREATE TABLE IF NOT EXISTS notify_more (
+  user_id TEXT PRIMARY KEY, cal_alerts INTEGER NOT NULL DEFAULT 1, grocery TEXT NOT NULL DEFAULT 'daily',
+  grocery_time TEXT NOT NULL DEFAULT '17:00', caretaker TEXT NOT NULL DEFAULT 'problems', grocery_last_day TEXT, grocery_last_ts REAL, updated REAL NOT NULL)
+""",
+    # 0.5.0: emoji reactions, GIFs (sent from the phone, and the family GIF collection kept only on the Umbrel),
+    # read receipts. ADD-ONLY again: two new nullable/defaulted columns and new tables. The 0.4.0 code ignores all of
+    # them (tested with the 0.5.1 rollback). Reactions and receipts hold ids only (no message text) and are erased
+    # together with their message by chatclean.py.
+    5: """
+ALTER TABLE images ADD COLUMN kind TEXT;
+ALTER TABLE notify_more ADD COLUMN reactions INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE notify_more ADD COLUMN receipts INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS reactions (
+  chat_id TEXT NOT NULL, msg_id TEXT NOT NULL, user_id TEXT NOT NULL, emoji TEXT NOT NULL, created REAL NOT NULL,
+  PRIMARY KEY (msg_id, user_id, emoji));
+CREATE INDEX IF NOT EXISTS reactions_chat ON reactions (chat_id, msg_id);
+CREATE TABLE IF NOT EXISTS read_receipts (
+  chat_id TEXT NOT NULL, msg_id TEXT NOT NULL, user_id TEXT NOT NULL, seen REAL NOT NULL, PRIMARY KEY (msg_id, user_id));
+CREATE INDEX IF NOT EXISTS read_receipts_chat ON read_receipts (chat_id, msg_id);
+CREATE TABLE IF NOT EXISTS gifs (
+  id TEXT PRIMARY KEY, image_id TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT '', added_by TEXT NOT NULL, created REAL NOT NULL)
+""",
 }
 LATEST = max(MIGRATIONS)
 
@@ -110,7 +167,7 @@ def snapshot(conn_path, reason):
     c.log("api", "snapshot", file=meta["file"], ok=meta["ok"], reason=reason)
     c.events_append("snapshot", ("Made a checked copy of the family database" if meta["ok"]
                                  else "A copy of the family database failed its check (kept, marked bad)") + f" ({reason}).",
-                    ok=meta["ok"], file=meta["file"])
+                    ok=meta["ok"], file=meta["file"], reason=reason, kept=c.good_copies())
     return meta
 
 

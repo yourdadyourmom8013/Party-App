@@ -1,4 +1,10 @@
-"""Family app backend (0.3.0): sign-in, family chat, grocery list, shared calendar, reminders, Today, phone notifications.
+"""Family app backend (0.5.0): sign-in, family chat, private chats, grocery list, shared calendar, reminders, Today,
+phone notifications; 0.5.0 adds emoji reactions, GIFs (from the phone and the family GIF collection) and read receipts.
+
+0.4.0 privacy rule ("who can see it"): an event, a reminder or a private chat is shown, counted, put on Today and
+notified ONLY to the people it is for. This is enforced here on the server for every list, every edit/delete, every
+picture and every notification; the phone never receives something it shouldn't show. Admins and the owner page get
+no way around it: there is no endpoint that lists other people's private chats or hidden items.
 
 Every family endpoint needs a signed-in session. The only things that answer without one are:
   GET  /api/healthz          liveness (no family data)
@@ -16,7 +22,16 @@ Signed in (session cookie "fam_s"):
   GET  /api/events?from=&to=   POST /api/events {id,title,day,start_time,end_time,for_user,note}  POST /api/events/delete {id}
   GET  /api/reminders?show=open|done  POST /api/reminders {id,title,due_day,due_time,scope,assignee,note}
   POST /api/reminders/done {id,done}  POST /api/reminders/delete {id}
+  0.4.0: events also take end_day, alert, visible_to (null = everyone, or a list of people); reminders take
+  visible_to, repeat, nag. GET /api/rooms  POST /api/rooms {members}  GET /api/rooms/msgs?room=&after=|before=
+  POST /api/rooms/msgs {room,id,body,image_id?}  (private chats: members only, no admin access)
   GET  /api/push/key  POST /api/push/subscribe|unsubscribe|state|prefs|test  POST /api/presence {visible}
+  0.5.0: POST /api/chat/react {id, room?, emoji, on}   POST /api/chat/seen {room?, seq}   POST /api/me/prefs {receipts}
+  GET /api/gifs  POST /api/gifs/upload?label= (raw GIF)  POST /api/gifs/save {id, room?, label}
+  POST /api/gifs/send {gif, id, room?}  POST /api/gifs/remove {id}
+  GET /api/chat and /api/rooms/msgs also take rfrom=SEQ and then add the reactions (and, for your own messages, the read
+  receipts) of the messages from that number on. All of these follow the same rule as messages: members of that chat
+  only; admins and the owner page get nothing extra. Nothing here ever contacts anything outside the Umbrel.
 Admins (a signed-in admin, or the owner page behind the Umbrel login):
   GET  /api/family/members        (/admin/api/family/members)
   POST /api/family/code {name, role} or {user_id}   (/admin/api/family/code)
@@ -43,7 +58,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import datetime
 
+import activity
+import chatclean
 import common as c
+import gif
 import jpeg
 import notify
 import store
@@ -58,6 +76,8 @@ SESSION_DAYS = 400
 CODE_HOURS = c.env_int("SIGNIN_CODE_HOURS", 72)
 ADMIN_HEADER, ADMIN_VALUE = "X-Family-Admin-Channel", "umbrel-app-proxy"
 MAX_IMAGE = c.env_int("MAX_IMAGE_BYTES", 1_500_000)
+MAX_GIF = c.env_int("MAX_GIF_BYTES", 10_000_000)   # 0.5.0: GIFs are sent as they are (not shrunk), so they may be bigger
+REACTIONS = {"like": "\U0001F44D", "love": "\u2764\ufe0f", "laugh": "\U0001F602", "wow": "\U0001F62E", "sad": "\U0001F622", "pray": "\U0001F64F"}
 MAX_TEXT = 4000
 LONGPOLL_S = c.env_float("LONGPOLL_S", 25)
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L look-alikes
@@ -192,12 +212,8 @@ def check_time(v, field="time"):
 
 
 def et_ts(day, hhmm):
-    """Eastern-Time wall clock -> epoch seconds (handles daylight saving without a time zone database)."""
-    hh, mm = map(int, (hhmm or ALLDAY_REMINDER_TIME).split(":"))
-    naive = datetime.datetime.combine(datetime.date.fromisoformat(day), datetime.time(hh, mm))
-    base = (naive - datetime.datetime(1970, 1, 1)).total_seconds()
-    off = c.eastern_offset_hours(base + 5 * 3600)
-    return base - off * 3600
+    """Eastern-Time wall clock -> epoch seconds (an all-day reminder is due at 8:00 AM)."""
+    return c.et_ts(day, hhmm or ALLDAY_REMINDER_TIME)
 
 
 def clean_text(v, n):
@@ -233,7 +249,14 @@ class Handler(BaseHTTPRequestHandler):
     def read_raw(self, limit):
         n = int(self.headers.get("Content-Length") or 0)
         if n > limit:
-            # read and discard (bounded) so the connection stays sane, then refuse
+            # read and discard (bounded) so the connection stays sane, then refuse. 0.5.0: the web server now lets up to
+            # 11 MB through to /api/images (GIFs), so a too-big photo must be drained here to get a clean "too large" answer.
+            left = n if n <= 12 * 1048576 else 0
+            while left > 0:
+                chunk = self.rfile.read(min(left, 65536))
+                if not chunk:
+                    break
+                left -= len(chunk)
             raise HttpError(413, "too-large")
         return self.rfile.read(n) if n else b""
 
@@ -480,6 +503,32 @@ class Handler(BaseHTTPRequestHandler):
                 STATE["conn"].commit()
         return self.send(200, {"ok": True}, [self.cookie("", 0)])
 
+    # ---------------------------------------------------------------- who can see it (0.4.0)
+    KEEP = object()
+
+    def read_vis(self, conn, data, creator, also=()):
+        """visible_to from the phone: missing -> KEEP (an edit doesn't change it), null/[] -> everyone (None),
+        a list of people -> those people plus the person who made it (always) plus anyone in `also`."""
+        if "visible_to" not in data:
+            return self.KEEP
+        v = data.get("visible_to")
+        if v in (None, "", "everyone") or v == []:
+            return None
+        if not isinstance(v, list) or len(v) > 50:
+            raise HttpError(400, "bad-visible-to")
+        ids = {str(x) for x in v}
+        if not ids <= set(notify.active_ids(conn)):
+            raise HttpError(400, "no-such-person")
+        return ids | {creator} | {x for x in also if x}
+
+    def names(self, conn):
+        return {r[0]: r[1] for r in conn.execute("SELECT id, name FROM users").fetchall()}
+
+    def vis_out(self, v, names):
+        lst = notify.vis_list(v)
+        return {"visible_to": lst, "visible_names": [names.get(x, "Someone") for x in lst] if lst else None,
+                "private": lst is not None}
+
     # ---------------------------------------------------------------- people
     def members(self, conn):
         with DB_LOCK:
@@ -489,8 +538,10 @@ class Handler(BaseHTTPRequestHandler):
     def me(self):
         user, _, refresh = self.session()
         conn = self.conn()
+        with DB_LOCK:
+            cp = self.chat_prefs(conn, user["id"])
         return self.send(200, {"me": user, "members": [m for m in self.members(conn) if not m["disabled"]],
-                               "rev": REV[0]}, refresh)
+                               "chat_prefs": cp, "rev": REV[0]}, refresh)
 
     def family_members(self):
         self.require_admin()
@@ -599,11 +650,86 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------------------------------------------------------- chat
     def msg_rows(self, rows):
         return [{"seq": r[0], "id": r[1], "user_id": r[2], "name": r[3] or "Someone", "body": r[4],
-                 "image": (f"/api/images/{r[5]}.jpg" if r[5] else None), "w": r[6], "h": r[7], "created": r[8]}
+                 "image": (f"/api/images/{r[5]}.jpg" if r[5] else None), "w": r[6], "h": r[7], "created": r[8],
+                 "sys": bool(r[9]), "gif": (len(r) > 10 and r[10] == "gif")}
                 for r in rows]
 
-    MSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created FROM messages m "
+    MSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind FROM messages m "
                "LEFT JOIN users u ON u.id = m.user_id LEFT JOIN images i ON i.id = m.image_id ")
+
+    # ---------------------------------------------------------------- delete for everyone / disappearing messages (0.4.0)
+    EXPIRE_WORDS = {"1d": "1 day", "1w": "1 week", "1m": "1 month"}
+
+    def chat_expire_of(self, conn, chat_id):
+        r = conn.execute("SELECT expire FROM chat_settings WHERE chat_id = ?", (chat_id,)).fetchone()
+        return r[0] if r and r[0] in chatclean.TTL else "off"
+
+    def gone_info(self, conn, chat_id, q):
+        """What a phone needs to tidy its own copy: this chat's disappearing setting, the newest 'gone' number, and
+        (when the phone says where it was up to) the ids deleted since. Only ids; never text."""
+        top = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM chat_gone").fetchone()[0]
+        out = {"expire": self.chat_expire_of(conn, chat_id), "gs": top}
+        if "gs" in q:
+            try:
+                have = int(q["gs"] or 0)
+            except ValueError:
+                have = -1
+            row = conn.execute("SELECT v FROM meta WHERE k = 'gone_floor'").fetchone()
+            floor = int(row[0]) if row and str(row[0]).isdigit() else 0
+            if have < floor or have > top or have < 0:
+                out["reset"] = True   # the phone is too far behind (or the Umbrel was restored): start its copy again
+            else:
+                out["gone"] = [r[0] for r in conn.execute("SELECT msg_id FROM chat_gone WHERE chat_id = ? AND seq > ? ORDER BY seq LIMIT 2000",
+                                                         (chat_id, have)).fetchall()]
+        return out
+
+    def chat_delete(self):
+        """Delete one of YOUR OWN messages, for everyone, for real."""
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        mid, room = str(data.get("id") or ""), str(data.get("room") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            if room:
+                self.my_room(conn, room, user)
+                table, chat_id = "room_messages", room
+                r = conn.execute("SELECT user_id, image_id, sys FROM room_messages WHERE id = ? AND room_id = ?", (mid, room)).fetchone()
+            else:
+                table, chat_id = "messages", "family"
+                r = conn.execute("SELECT user_id, image_id, sys FROM messages WHERE id = ?", (mid,)).fetchone()
+            if r is None:
+                return self.send(200, {"ok": True, "gone": True})   # already gone (a retry, or someone's timer got it first)
+            if r[0] != user["id"] or r[2]:
+                raise HttpError(403, "only-your-own")
+            chatclean.erase(conn, table, chat_id, [(mid, r[1])])
+        bump()
+        return self.send(200, {"ok": True})
+
+    def chat_expire(self):
+        """Set how long messages in one chat last. Any member can; a note is posted in the chat."""
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        chat, expire = str(data.get("chat") or "family"), str(data.get("expire") or "")
+        if expire not in chatclean.TTL:
+            raise HttpError(400, "bad-expire")
+        conn = self.conn()
+        with DB_LOCK:
+            if chat != "family":
+                self.my_room(conn, chat, user)
+            if self.chat_expire_of(conn, chat) == expire:
+                return self.send(200, {"ok": True, "expire": expire})
+            now = c.now()
+            conn.execute("INSERT INTO chat_settings (chat_id, expire, updated, updated_by) VALUES (?, ?, ?, ?) "
+                         "ON CONFLICT(chat_id) DO UPDATE SET expire = excluded.expire, updated = excluded.updated, updated_by = excluded.updated_by",
+                         (chat, expire, now, user["id"]))
+            note = (f"{user['name']} set messages to disappear after {self.EXPIRE_WORDS[expire]}." if expire != "off"
+                    else f"{user['name']} turned off disappearing messages.")
+            conn.execute(f"INSERT INTO {'messages' if chat == 'family' else 'room_messages'} "
+                         f"(id, {'' if chat == 'family' else 'room_id, '}user_id, body, created, sys) VALUES (?, {'' if chat == 'family' else '?, '}?, ?, ?, 1)",
+                         (("m-" + uuid.uuid4().hex,) + (() if chat == "family" else (chat,)) + (user["id"], note, now)))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True, "expire": expire})
 
     def chat_get(self):
         user, _, refresh = self.session()
@@ -617,7 +743,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 rows = conn.execute(self.MSG_SQL + "ORDER BY m.seq DESC LIMIT 60").fetchall()[::-1]
             oldest = conn.execute("SELECT MIN(seq) FROM messages").fetchone()[0]
-        return self.send(200, {"messages": self.msg_rows(rows), "oldest": oldest, "rev": REV[0]}, refresh)
+            extra = self.gone_info(conn, "family", q)
+            extra.update(self.rx_info(conn, "family", q, user))
+        return self.send(200, dict({"messages": self.msg_rows(rows), "oldest": oldest, "rev": REV[0]}, **extra), refresh)
 
     def chat_post(self):
         user, _, _ = self.session()
@@ -629,7 +757,9 @@ class Handler(BaseHTTPRequestHandler):
         image_id = str(data.get("image_id") or "") or None
         conn = self.conn()
         with DB_LOCK:
-            if image_id and not conn.execute("SELECT 1 FROM images WHERE id = ?", (image_id,)).fetchone():
+            # 0.4.0: only your own uploaded picture can be put in a message (a picture from a private chat can't be
+            # re-posted to the family chat by its id)
+            if image_id and not self.my_upload(conn, image_id, user):
                 raise HttpError(400, "picture-not-found")
             if not body and not image_id:
                 raise HttpError(400, "empty-message")
@@ -640,10 +770,11 @@ class Handler(BaseHTTPRequestHandler):
             seq = row[0]
             others = [r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0 AND id != ?", (user["id"],)).fetchall()]
             previews = {r[0] for r in conn.execute("SELECT user_id FROM notify_prefs WHERE preview = 1").fetchall()}
+            what = self.picture_word(conn, image_id)
         bump()
         if fresh:  # a retried send (same id) never notifies twice
             for uid in others:
-                text = (body[:120] + ("…" if len(body) > 120 else "")) if body else "sent a picture"
+                text = (body[:120] + ("…" if len(body) > 120 else "")) if body else what
                 notify.enqueue([uid], "chat", {"t": "chat", "title": user["name"],
                                                "body": text if uid in previews else f"New message from {user['name']}",
                                                "url": "/#chat", "tag": "chat"})
@@ -652,15 +783,21 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------------------------------------------------------- pictures
     def image_post(self):
         user, _, _ = self.session()
-        if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "image/jpeg":
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
+        if ctype not in ("image/jpeg", "image/gif"):
             raise HttpError(415, "jpeg-only")
         if disk_flags().get("uploads_paused"):
             raise HttpError(507, "storage-almost-full")
-        raw = self.read_raw(MAX_IMAGE)
-        try:
-            data, w, hgt = jpeg.clean(raw)
-        except jpeg.BadImage as e:
-            raise HttpError(400, "bad-picture:" + str(e))
+        kind = None
+        if ctype == "image/gif":   # 0.5.0: a GIF is kept as it is (still animated), after a strict check and clean-up
+            data, w, hgt = self.read_gif()
+            kind = "gif"
+        else:
+            raw = self.read_raw(MAX_IMAGE)
+            try:
+                data, w, hgt = jpeg.clean(raw)
+            except jpeg.BadImage as e:
+                raise HttpError(400, "bad-picture:" + str(e))
         sha = hashlib.sha256(data).hexdigest()
         d = c.p("db", "uploads", sha[:2])
         c.ensure_dir(d)
@@ -670,29 +807,65 @@ class Handler(BaseHTTPRequestHandler):
         iid = "i-" + sha[:32]
         conn = self.conn()
         with DB_LOCK:
-            conn.execute("INSERT OR IGNORE INTO images (id, sha256, bytes, width, height, user_id, created) "
-                         "VALUES (?, ?, ?, ?, ?, ?, ?)", (iid, sha, len(data), w, hgt, user["id"], c.now()))
+            conn.execute("INSERT OR IGNORE INTO images (id, sha256, bytes, width, height, user_id, created, kind) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (iid, sha, len(data), w, hgt, user["id"], c.now(), kind))
+            conn.execute("INSERT OR IGNORE INTO image_uploads (image_id, user_id, created) VALUES (?, ?, ?)", (iid, user["id"], c.now()))
             conn.commit()
-        return self.send(200, {"ok": True, "image_id": iid, "w": w, "h": hgt, "bytes": len(data)})
+        return self.send(200, {"ok": True, "image_id": iid, "w": w, "h": hgt, "bytes": len(data), "gif": kind == "gif"})
+
+    def read_gif(self):
+        raw = self.read_raw(MAX_GIF)
+        try:
+            data, w, hgt, _frames = gif.clean(raw)
+        except gif.BadImage as e:
+            raise HttpError(400, "bad-picture:" + str(e))
+        return data, w, hgt
+
+    def picture_word(self, conn, image_id):
+        if not image_id:
+            return "sent a picture"
+        r = conn.execute("SELECT kind FROM images WHERE id = ?", (image_id,)).fetchone()
+        return "sent a GIF" if r and r[0] == "gif" else "sent a picture"
+
+    def my_upload(self, conn, iid, user):
+        return bool(conn.execute("SELECT 1 FROM images WHERE id = ? AND user_id = ?", (iid, user["id"])).fetchone()
+                    or conn.execute("SELECT 1 FROM image_uploads WHERE image_id = ? AND user_id = ?", (iid, user["id"])).fetchone())
 
     def get_image(self, path):
-        self.session()
+        user, _, _ = self.session()
         m = re.match(r"^/api/images/(i-[0-9a-f]{32})\.jpg$", path)
         if not m:
             raise HttpError(404, "not-found")
         conn = self.conn()
+        iid = m.group(1)
         with DB_LOCK:
-            r = conn.execute("SELECT sha256 FROM images WHERE id = ?", (m.group(1),)).fetchone()
-        if not r:
+            r = conn.execute("SELECT sha256, user_id FROM images WHERE id = ?", (iid,)).fetchone()
+            # 0.4.0: a picture is shown only to someone who can see a message it is in (or who sent it)
+            allowed = r is not None and (self.my_upload(conn, iid, user)
+                                         or conn.execute("SELECT 1 FROM messages WHERE image_id = ? LIMIT 1", (iid,)).fetchone()
+                                         or conn.execute("SELECT 1 FROM room_messages rm JOIN room_members mb ON mb.room_id = rm.room_id "
+                                                         "WHERE rm.image_id = ? AND mb.user_id = ? LIMIT 1", (iid, user["id"])).fetchone()
+                                         # 0.5.0: the family GIF collection is for everyone who is signed in
+                                         or conn.execute("SELECT 1 FROM gifs WHERE image_id = ? LIMIT 1", (iid,)).fetchone())
+        if not allowed:
             raise HttpError(404, "not-found")
         try:
             with open(c.p("db", "uploads", r[0][:2], r[0] + ".jpg"), "rb") as f:
                 data = f.read()
         except OSError:
             raise HttpError(404, "picture-missing")
+        etag = '"' + r[0][:32] + '"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "private, no-cache")
+            self.end_headers()
+            return
         self.send_response(200)
-        self.send_header("Content-Type", "image/jpeg")
-        self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+        self.send_header("Content-Type", "image/gif" if gif.is_gif(data) else "image/jpeg")
+        # 0.4.0: always ask the Umbrel first (a deleted picture must stop opening); "unchanged" answers are tiny
+        self.send_header("Cache-Control", "private, no-cache")
+        self.send_header("ETag", etag)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
         self.send_header("Content-Length", str(len(data)))
@@ -737,7 +910,13 @@ class Handler(BaseHTTPRequestHandler):
             conn.execute("INSERT INTO grocery (id, text, added_by, created, updated) VALUES (?, ?, ?, ?, ?)",
                          (gid, text, user["id"], now, now))
             conn.commit()
+            each = [u for u in notify.active_ids(conn) if u != user["id"] and notify.more_prefs(conn, u)["grocery"] == "each"]
+            prev = notify.previews_on(conn)
         bump()
+        for uid in each:  # "every item added" (never your own); "one summary a day" is sent by the notifier
+            notify.enqueue([uid], "grocery", {"t": "grocery", "title": "Groceries",
+                                              "body": f"{user['name']} added {text}" if uid in prev else f"{user['name']} added something to the grocery list",
+                                              "url": "/#grocery", "tag": "groc"})
         return self.send(200, {"ok": True, "id": gid})
 
     def grocery_check(self):
@@ -771,13 +950,24 @@ class Handler(BaseHTTPRequestHandler):
     def member_ids(self, conn):
         return {r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0").fetchall()}
 
-    def event_rows(self, rows):
-        return [{"id": r[0], "title": r[1], "note": r[2], "day": r[3], "start_time": r[4], "end_time": r[5],
+    def event_rows(self, rows, names):
+        out = []
+        for r in rows:
+            e = {"id": r[0], "title": r[1], "note": r[2], "day": r[3], "start_time": r[4], "end_time": r[5],
                  "all_day": r[4] is None, "for_user": r[6], "for_name": r[7], "created_by": r[8], "by_name": r[9],
-                 "updated": r[10]} for r in rows]
+                 "updated": r[10], "end_day": r[11] if r[11] and r[11] > r[3] else None,
+                 "alert": r[12] if r[12] in notify.ALERTS else notify.ALERT_DEFAULT}
+            e.update(self.vis_out(r[13], names))
+            out.append(e)
+        return out
 
     EVENT_SQL = ("SELECT e.id, e.title, e.note, e.day, e.start_time, e.end_time, e.for_user, fu.name, e.created_by, cu.name, "
-                 "e.updated FROM events e LEFT JOIN users fu ON fu.id = e.for_user LEFT JOIN users cu ON cu.id = e.created_by ")
+                 "e.updated, e.end_day, e.alert, e.visible_to FROM events e LEFT JOIN users fu ON fu.id = e.for_user "
+                 "LEFT JOIN users cu ON cu.id = e.created_by ")
+    # an event overlaps [from, to] and this person can see it
+    EVENT_WHERE = ("e.deleted_at IS NULL AND e.day <= ? AND COALESCE(e.end_day, e.day) >= ? "
+                   "AND (e.visible_to IS NULL OR instr(e.visible_to, ?) > 0) ")
+    MAX_EVENT_DAYS = 62
 
     def events_get(self):
         user, _, refresh = self.session()
@@ -788,9 +978,18 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "bad-range")
         conn = self.conn()
         with DB_LOCK:
-            rows = conn.execute(self.EVENT_SQL + "WHERE e.deleted_at IS NULL AND e.day BETWEEN ? AND ? "
-                                "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time, e.title LIMIT 1000", (start, end)).fetchall()
-        return self.send(200, {"events": self.event_rows(rows), "from": start, "to": end, "today": today_et(), "rev": REV[0]}, refresh)
+            rows = conn.execute(self.EVENT_SQL + "WHERE " + self.EVENT_WHERE +
+                                "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time, e.title LIMIT 1000",
+                                (end, start, "," + user["id"] + ",")).fetchall()
+            names = self.names(conn)
+        return self.send(200, {"events": self.event_rows(rows, names), "from": start, "to": end, "today": today_et(), "rev": REV[0]}, refresh)
+
+    def seen_event(self, conn, eid, user):
+        """The event row if this person can see it; otherwise 404 (we don't even say it exists)."""
+        row = conn.execute("SELECT deleted_at, visible_to, created_by, alert, end_day FROM events WHERE id = ?", (eid,)).fetchone() if ID_RE.match(eid) else None
+        if row and row[1] and ("," + user["id"] + ",") not in row[1]:
+            raise HttpError(404, "no-such-event")
+        return row
 
     def events_save(self):
         user, _, _ = self.session()
@@ -799,37 +998,56 @@ class Handler(BaseHTTPRequestHandler):
         if not title:
             raise HttpError(400, "empty-title")
         day = check_day(data.get("day"))
+        end_day = check_day(data.get("end_day"), "end-day") if data.get("end_day") else None
+        if end_day and end_day < day:
+            raise HttpError(400, "end-day-before-start")
+        if end_day and (datetime.date.fromisoformat(end_day) - datetime.date.fromisoformat(day)).days > self.MAX_EVENT_DAYS:
+            raise HttpError(400, "too-many-days")
+        if end_day == day:
+            end_day = None
         start = None if data.get("all_day") else check_time(data.get("start_time"), "start-time")
         end = check_time(data.get("end_time"), "end-time") if start else None
-        if end and end <= start:
+        if end and end <= start and not end_day:
             raise HttpError(400, "end-before-start")
         note = clean_text(data.get("note"), 1000)
         for_user = str(data.get("for_user") or "") or None
+        alert = data.get("alert")
+        if alert is not None and alert not in notify.ALERTS:
+            raise HttpError(400, "bad-alert")
         eid = str(data.get("id") or "")
         conn = self.conn()
         now = c.now()
         with DB_LOCK:
             if for_user and for_user not in self.member_ids(conn):
                 raise HttpError(400, "no-such-person")
-            row = conn.execute("SELECT deleted_at FROM events WHERE id = ?", (eid,)).fetchone() if ID_RE.match(eid) else None
+            row = self.seen_event(conn, eid, user)
             if row and row[0] is not None:
                 raise HttpError(404, "event-was-deleted")
+            creator = row[2] if row else user["id"]
+            vis = self.read_vis(conn, data, creator, (for_user,))
             if row:
+                vis_s = row[1] if vis is self.KEEP else notify.vis_store(vis)
+                if vis is self.KEEP and vis_s and for_user and ("," + for_user + ",") not in vis_s:
+                    vis_s = notify.vis_store(notify.vis_list(vis_s) + [for_user])
                 conn.execute("UPDATE events SET title = ?, note = ?, day = ?, start_time = ?, end_time = ?, for_user = ?, "
-                             "updated = ? WHERE id = ?", (title, note, day, start, end, for_user, now, eid))
+                             "end_day = ?, alert = COALESCE(?, alert), visible_to = ?, updated = ? WHERE id = ?",
+                             (title, note, day, start, end, for_user, end_day, alert, vis_s, now, eid))
                 isnew = False
             else:
+                vis_s = None if vis is self.KEEP else notify.vis_store(vis)
                 if not ID_RE.match(eid):
                     eid = "e-" + uuid.uuid4().hex
                 isnew = conn.execute("INSERT OR IGNORE INTO events (id, title, note, day, start_time, end_time, for_user, created_by, "
-                                     "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                     (eid, title, note, day, start, end, for_user, user["id"], now, now)).rowcount == 1
+                                     "created, updated, end_day, alert, visible_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                     (eid, title, note, day, start, end, for_user, user["id"], now, now, end_day,
+                                      alert or notify.ALERT_DEFAULT, vis_s)).rowcount == 1
             conn.commit()
-            others = sorted(self.member_ids(conn) - {user["id"]})
+            others = [u for u in notify.audience(conn, vis_s) if u != user["id"]]
         bump()
-        if isnew and day >= today_et():
+        if isnew and (end_day or day) >= today_et():
+            when_txt = notify.fmt_when(day, start) + (f" to {notify.fmt_when(end_day, None)}" if end_day else "")
             notify.enqueue(others, "event", {"t": "event", "title": f"New on the calendar ({user['name']})",
-                                             "body": f"{title[:100]}, {notify.fmt_when(day, start)}", "url": "/#calendar",
+                                             "body": f"{title[:100]}, {when_txt}", "url": "/#calendar",
                                              "tag": "ev-" + eid})
         return self.send(200, {"ok": True, "id": eid})
 
@@ -838,6 +1056,7 @@ class Handler(BaseHTTPRequestHandler):
         eid = str(self.read_json(1024).get("id") or "")
         conn = self.conn()
         with DB_LOCK:
+            self.seen_event(conn, eid, user)
             n = conn.execute("UPDATE events SET deleted_at = ?, updated = ? WHERE id = ? AND deleted_at IS NULL",
                              (c.now(), c.now(), eid)).rowcount
             conn.commit()
@@ -846,17 +1065,30 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------------- reminders
     REM_SQL = ("SELECT r.id, r.title, r.note, r.due_day, r.due_time, r.scope, r.assignee, au.name, r.created_by, cu.name, "
-               "r.done_at, du.name, r.due_ts FROM reminders r LEFT JOIN users au ON au.id = r.assignee "
+               "r.done_at, du.name, r.due_ts, r.visible_to, r.repeat, r.nag FROM reminders r LEFT JOIN users au ON au.id = r.assignee "
                "LEFT JOIN users cu ON cu.id = r.created_by LEFT JOIN users du ON du.id = r.done_by ")
+    REPEATS = ("none", "daily", "weekly", "monthly")
+    NAGS = ("off", "15m", "1h", "1d")
 
-    def rem_rows(self, rows):
+    def rem_rows(self, rows, names):
         now = c.now()
-        return [{"id": r[0], "title": r[1], "note": r[2], "due_day": r[3], "due_time": r[4], "scope": r[5],
+        out = []
+        for r in rows:
+            vis = r[13] or (notify.vis_store([r[8]]) if r[5] == "personal" else None)
+            x = {"id": r[0], "title": r[1], "note": r[2], "due_day": r[3], "due_time": r[4], "scope": r[5],
                  "assignee": r[6], "assignee_name": r[7], "created_by": r[8], "by_name": r[9], "done": r[10] is not None,
-                 "done_name": r[11], "overdue": r[10] is None and r[12] < now and (r[4] is not None or r[3] < today_et())}
-                for r in rows]
+                 "done_name": r[11], "overdue": r[10] is None and r[12] < now and (r[4] is not None or r[3] < today_et()),
+                 "repeat": r[14] if r[14] in self.REPEATS else "none", "nag": r[15] if r[15] in self.NAGS else "off"}
+            x.update(self.vis_out(vis, names))
+            out.append(x)
+        return out
 
-    VISIBLE_REM = "r.deleted_at IS NULL AND (r.scope = 'family' OR r.created_by = ?) "
+    # who can see a reminder: its list if it has one (0.4.0); otherwise "just me" (0.3) = its maker; otherwise everyone
+    VISIBLE_REM = ("r.deleted_at IS NULL AND (CASE WHEN r.visible_to IS NOT NULL THEN instr(r.visible_to, ?) > 0 "
+                   "WHEN r.scope = 'personal' THEN r.created_by = ? ELSE 1 END) ")
+
+    def rem_args(self, user):
+        return ("," + user["id"] + ",", user["id"])
 
     def reminders_get(self):
         user, _, refresh = self.session()
@@ -865,15 +1097,22 @@ class Handler(BaseHTTPRequestHandler):
         with DB_LOCK:
             if done:
                 rows = conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NOT NULL "
-                                    "ORDER BY r.done_at DESC LIMIT 100", (user["id"],)).fetchall()
+                                    "ORDER BY r.done_at DESC LIMIT 100", self.rem_args(user)).fetchall()
             else:
                 rows = conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NULL "
-                                    "ORDER BY r.due_ts, r.title LIMIT 500", (user["id"],)).fetchall()
-        return self.send(200, {"reminders": self.rem_rows(rows), "today": today_et(), "rev": REV[0]}, refresh)
+                                    "ORDER BY r.due_ts, r.title LIMIT 500", self.rem_args(user)).fetchall()
+            names = self.names(conn)
+        return self.send(200, {"reminders": self.rem_rows(rows, names), "today": today_et(), "rev": REV[0]}, refresh)
 
     def own_reminder(self, conn, rid, user):
-        row = conn.execute("SELECT scope, created_by, deleted_at FROM reminders WHERE id = ?", (rid,)).fetchone()
-        if not row or row[2] is not None or (row[0] == "personal" and row[1] != user["id"]):
+        """The reminder if this person can see it (then they may edit, tick or delete it); otherwise 404."""
+        row = conn.execute("SELECT scope, created_by, deleted_at, visible_to FROM reminders WHERE id = ?", (rid,)).fetchone()
+        if not row or row[2] is not None:
+            raise HttpError(404, "no-such-reminder")
+        if row[3]:
+            if ("," + user["id"] + ",") not in row[3]:
+                raise HttpError(404, "no-such-reminder")
+        elif row[0] == "personal" and row[1] != user["id"]:
             raise HttpError(404, "no-such-reminder")
         return row
 
@@ -885,50 +1124,107 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "empty-title")
         day = check_day(data.get("due_day"), "due-day")
         tm = check_time(data.get("due_time"), "due-time")
-        scope = "personal" if data.get("scope") == "personal" else "family"
-        assignee = (str(data.get("assignee") or "") or None) if scope == "family" else None
         note = clean_text(data.get("note"), 1000)
+        repeat = data.get("repeat")
+        nag = data.get("nag")
+        if repeat is not None and repeat not in self.REPEATS:
+            raise HttpError(400, "bad-repeat")
+        if nag is not None and nag not in self.NAGS:
+            raise HttpError(400, "bad-nag")
         due = et_ts(day, tm)
         rid = str(data.get("id") or "")
         conn = self.conn()
         now = c.now()
         with DB_LOCK:
+            exists = ID_RE.match(rid) and conn.execute("SELECT 1 FROM reminders WHERE id = ?", (rid,)).fetchone()
+            old = self.own_reminder(conn, rid, user) if exists else None
+            creator = old[1] if old else user["id"]
+            assignee = str(data.get("assignee") or "") or None
             if assignee and assignee not in self.member_ids(conn):
                 raise HttpError(400, "no-such-person")
-            exists = ID_RE.match(rid) and conn.execute("SELECT 1 FROM reminders WHERE id = ?", (rid,)).fetchone()
-            if exists:
-                self.own_reminder(conn, rid, user)
+            vis = self.read_vis(conn, data, creator, (assignee,))
+            if vis is self.KEEP:
+                if "scope" in data:  # a phone with the 0.3 app: "family" = everyone, "personal" = just the maker
+                    if data.get("scope") == "personal":
+                        vis = notify.vis_list(old[3]) if old and old[3] else [creator]
+                        if old is None or not old[3]:
+                            assignee = None
+                    else:
+                        vis = None
+                else:
+                    vis = notify.vis_list(old[3]) if old and old[3] else ([creator] if old and old[0] == "personal" else None)
+            if vis is not None and assignee and assignee not in vis:
+                vis = list(vis) + [assignee]
+            vis_s = notify.vis_store(vis)
+            # older app versions only know "family"/"personal": anything not for everyone is stored as personal, so a
+            # rolled-back app shows it to its maker only (never to more people than chosen)
+            scope = "family" if vis_s is None else "personal"
+            anchor = int(day[8:10])
+            if old:
                 # changing the due time re-arms the notification (only if the new time is still ahead)
                 conn.execute("UPDATE reminders SET title = ?, note = ?, due_day = ?, due_time = ?, due_ts = ?, scope = ?, "
-                             "assignee = ?, updated = ?, notified_at = CASE WHEN due_ts != ? AND ? > ? THEN NULL "
-                             "ELSE notified_at END WHERE id = ?",
-                             (title, note, day, tm, due, scope, assignee, now, due, due, now, rid))
+                             "assignee = ?, visible_to = ?, repeat = COALESCE(?, repeat), nag = COALESCE(?, nag), anchor_day = ?, "
+                             "updated = ?, nag_last = CASE WHEN due_ts != ? THEN NULL ELSE nag_last END, "
+                             "notified_at = CASE WHEN due_ts != ? AND ? > ? THEN NULL ELSE notified_at END WHERE id = ?",
+                             (title, note, day, tm, due, scope, assignee, vis_s, repeat, nag, anchor, now, due, due, due, now, rid))
             else:
                 if not ID_RE.match(rid):
                     rid = "r-" + uuid.uuid4().hex
                 # already past when made: don't notify about it
                 conn.execute("INSERT OR IGNORE INTO reminders (id, title, note, due_day, due_time, due_ts, scope, assignee, "
-                             "created_by, created, updated, notified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                             (rid, title, note, day, tm, due, scope, assignee, user["id"], now, now, now if due <= now else None))
+                             "created_by, created, updated, notified_at, visible_to, repeat, nag, anchor_day) "
+                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                             (rid, title, note, day, tm, due, scope, assignee, user["id"], now, now, now if due <= now else None,
+                              vis_s, repeat or "none", nag or "off", anchor))
             conn.commit()
         bump()
         return self.send(200, {"ok": True, "id": rid})
+
+    @staticmethod
+    def next_due_day(day, repeat, anchor):
+        d = datetime.date.fromisoformat(day)
+        if repeat == "daily":
+            return (d + datetime.timedelta(days=1)).isoformat()
+        if repeat == "weekly":
+            return (d + datetime.timedelta(days=7)).isoformat()
+        y, m = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+        last = (datetime.date(y + (m == 12), m % 12 + 1, 1) - datetime.timedelta(days=1)).day
+        return datetime.date(y, m, min(anchor or d.day, last)).isoformat()
 
     def reminders_done(self):
         user, _, _ = self.session()
         data = self.read_json(1024)
         rid = str(data.get("id") or "")
         conn = self.conn()
+        now = c.now()
+        nxt = None
         with DB_LOCK:
             self.own_reminder(conn, rid, user)
+            r = conn.execute("SELECT done_at, repeat, due_day, due_time, anchor_day, next_id, title, note, scope, assignee, "
+                             "created_by, visible_to, nag FROM reminders WHERE id = ?", (rid,)).fetchone()
             if data.get("done", True):
                 conn.execute("UPDATE reminders SET done_at = COALESCE(done_at, ?), done_by = COALESCE(done_by, ?), updated = ? "
-                             "WHERE id = ?", (c.now(), user["id"], c.now(), rid))
+                             "WHERE id = ?", (now, user["id"], now, rid))
+                if r[0] is None and r[1] in ("daily", "weekly", "monthly") and not r[5]:
+                    # a repeating reminder: ticking it off makes the next one (the finished one stays in "done")
+                    day = r[2]
+                    for _ in range(1000):
+                        day = self.next_due_day(day, r[1], r[4])
+                        if et_ts(day, r[3]) > now:
+                            break
+                    nxt = "r-" + uuid.uuid4().hex
+                    conn.execute("INSERT INTO reminders (id, title, note, due_day, due_time, due_ts, scope, assignee, created_by, "
+                                 "created, updated, visible_to, repeat, nag, anchor_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                 (nxt, r[6], r[7], day, r[3], et_ts(day, r[3]), r[8], r[9], r[10], now, now, r[11], r[1], r[12], r[4]))
+                    conn.execute("UPDATE reminders SET next_id = ? WHERE id = ?", (nxt, rid))
             else:
-                conn.execute("UPDATE reminders SET done_at = NULL, done_by = NULL, updated = ? WHERE id = ?", (c.now(), rid))
+                conn.execute("UPDATE reminders SET done_at = NULL, done_by = NULL, updated = ? WHERE id = ?", (now, rid))
+                if r[5]:  # undo: take back the next one we made, if nobody has touched it yet
+                    conn.execute("UPDATE reminders SET deleted_at = ? WHERE id = ? AND done_at IS NULL AND updated = created", (now, r[5]))
+                    conn.execute("UPDATE reminders SET next_id = NULL WHERE id = ?", (rid,))
             conn.commit()
         bump()
-        return self.send(200, {"ok": True})
+        return self.send(200, {"ok": True, "next_id": nxt})
 
     def reminders_delete(self):
         user, _, _ = self.session()
@@ -941,11 +1237,389 @@ class Handler(BaseHTTPRequestHandler):
         bump()
         return self.send(200, {"ok": True})
 
+    # ---------------------------------------------------------------- private chats (0.4.0)
+    # A private chat is a fixed group of people (2 or more, you included). Only its members can list it, read it,
+    # write to it or see its pictures; nobody else is told it exists, admins and the owner page included.
+    def my_room(self, conn, room, user):
+        if not ID_RE.match(room or "") or not conn.execute("SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?",
+                                                          (room, user["id"])).fetchone():
+            raise HttpError(404, "no-such-chat")
+
+    def room_list(self, conn, user):
+        names = self.names(conn)
+        out = []
+        for (rid,) in conn.execute("SELECT room_id FROM room_members WHERE user_id = ?", (user["id"],)).fetchall():
+            mem = [r[0] for r in conn.execute("SELECT user_id FROM room_members WHERE room_id = ? ORDER BY added, user_id", (rid,)).fetchall()]
+            last = conn.execute("SELECT m.seq, m.body, m.image_id, m.created, m.user_id FROM room_messages m WHERE room_id = ? "
+                                "ORDER BY seq DESC LIMIT 1", (rid,)).fetchone()
+            others = [names.get(u, "Someone") for u in mem if u != user["id"]]
+            out.append({"id": rid, "expire": self.chat_expire_of(conn, rid), "members": [{"id": u, "name": names.get(u, "Someone")} for u in mem],
+                        "name": " & ".join(others) or "Just you", "last_seq": last[0] if last else 0,
+                        "last": ({"name": names.get(last[4], "Someone"), "body": last[1] or ("(picture)" if last[2] else ""),
+                                  "created": last[3]} if last else None)})
+        out.sort(key=lambda x: -(x["last"]["created"] if x["last"] else 0))
+        return out
+
+    def rooms_get(self):
+        user, _, refresh = self.session()
+        conn = self.conn()
+        with DB_LOCK:
+            rooms = self.room_list(conn, user)
+        return self.send(200, {"rooms": rooms, "rev": REV[0]}, refresh)
+
+    def rooms_make(self):
+        user, _, _ = self.session()
+        data = self.read_json(2048)
+        mem = data.get("members")
+        if not isinstance(mem, list) or not mem or len(mem) > 50:
+            raise HttpError(400, "pick-someone")
+        conn = self.conn()
+        with DB_LOCK:
+            ids = {str(x) for x in mem} | {user["id"]}
+            if not ids <= set(notify.active_ids(conn)):
+                raise HttpError(400, "no-such-person")
+            if len(ids) < 2:
+                raise HttpError(400, "pick-someone")
+            key = ",".join(sorted(ids))
+            r = conn.execute("SELECT id FROM rooms WHERE member_key = ?", (key,)).fetchone()
+            if r:
+                rid = r[0]
+            else:
+                rid = "c-" + uuid.uuid4().hex
+                now = c.now()
+                conn.execute("INSERT INTO rooms (id, created_by, created, member_key) VALUES (?, ?, ?, ?)", (rid, user["id"], now, key))
+                for u in sorted(ids):
+                    conn.execute("INSERT INTO room_members (room_id, user_id, added) VALUES (?, ?, ?)", (rid, u, now))
+                conn.commit()
+            room = [x for x in self.room_list(conn, user) if x["id"] == rid][0]
+        bump()
+        return self.send(200, {"ok": True, "room": room})
+
+    RMSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind FROM room_messages m "
+                "LEFT JOIN users u ON u.id = m.user_id LEFT JOIN images i ON i.id = m.image_id ")
+
+    def room_msgs_get(self):
+        user, _, refresh = self.session()
+        q = self.query()
+        room = q.get("room", "")
+        conn = self.conn()
+        with DB_LOCK:
+            self.my_room(conn, room, user)
+            if "after" in q:
+                rows = conn.execute(self.RMSG_SQL + "WHERE m.room_id = ? AND m.seq > ? ORDER BY m.seq LIMIT 200", (room, int(q["after"] or 0))).fetchall()
+            elif "before" in q:
+                rows = conn.execute(self.RMSG_SQL + "WHERE m.room_id = ? AND m.seq < ? ORDER BY m.seq DESC LIMIT 50", (room, int(q["before"] or 0))).fetchall()[::-1]
+            else:
+                rows = conn.execute(self.RMSG_SQL + "WHERE m.room_id = ? ORDER BY m.seq DESC LIMIT 60", (room,)).fetchall()[::-1]
+            oldest = conn.execute("SELECT MIN(seq) FROM room_messages WHERE room_id = ?", (room,)).fetchone()[0]
+            extra = self.gone_info(conn, room, q)
+            extra.update(self.rx_info(conn, room, q, user))
+        return self.send(200, dict({"room": room, "messages": self.msg_rows(rows), "oldest": oldest, "rev": REV[0]}, **extra), refresh)
+
+    def room_msgs_post(self):
+        user, _, _ = self.session()
+        data = self.read_json(32768)
+        room = str(data.get("room") or "")
+        mid = str(data.get("id") or "")
+        if not ID_RE.match(mid):
+            mid = "m-" + uuid.uuid4().hex
+        body = str(data.get("body") or "").replace("\r\n", "\n").strip()[:MAX_TEXT]
+        image_id = str(data.get("image_id") or "") or None
+        conn = self.conn()
+        with DB_LOCK:
+            self.my_room(conn, room, user)
+            if image_id and not self.my_upload(conn, image_id, user):
+                raise HttpError(400, "picture-not-found")
+            if not body and not image_id:
+                raise HttpError(400, "empty-message")
+            if conn.execute("SELECT 1 FROM messages WHERE id = ?", (mid,)).fetchone():
+                mid = "m-" + uuid.uuid4().hex
+            fresh = conn.execute("INSERT OR IGNORE INTO room_messages (id, room_id, user_id, body, image_id, created) VALUES (?, ?, ?, ?, ?, ?)",
+                                 (mid, room, user["id"], body, image_id, c.now())).rowcount == 1
+            conn.commit()
+            seq = conn.execute("SELECT seq FROM room_messages WHERE id = ?", (mid,)).fetchone()[0]
+            act = set(notify.active_ids(conn))
+            others = [r[0] for r in conn.execute("SELECT user_id FROM room_members WHERE room_id = ? AND user_id != ?", (room, user["id"])).fetchall() if r[0] in act]
+            previews = notify.previews_on(conn)
+            what = self.picture_word(conn, image_id)
+        bump()
+        if fresh:
+            for uid in others:
+                text = (body[:120] + ("…" if len(body) > 120 else "")) if body else what
+                notify.enqueue([uid], "chat", {"t": "chat", "title": f"{user['name']} (private)",
+                                               "body": text if uid in previews else f"New private message from {user['name']}",
+                                               "url": "/#chat", "tag": "room-" + room})
+        return self.send(200, {"ok": True, "id": mid, "seq": seq})
+
+    # ---------------------------------------------------------------- reactions, read receipts, GIFs (0.5.0)
+    # Same privacy rule as the messages themselves: the family chat is for every signed-in person, a private chat only
+    # for its members (admins and the owner page included: no way in). Reactions and receipts store ids only.
+    def chat_msg(self, conn, user, room, mid):
+        """The message (family chat, or a private chat you're in). Returns (chat_id, table, author, image_id, sys, body)."""
+        if room:
+            self.my_room(conn, room, user)
+            r = conn.execute("SELECT user_id, image_id, sys, body FROM room_messages WHERE id = ? AND room_id = ?", (mid, room)).fetchone()
+            chat_id, table = room, "room_messages"
+        else:
+            r = conn.execute("SELECT user_id, image_id, sys, body FROM messages WHERE id = ?", (mid,)).fetchone()
+            chat_id, table = "family", "messages"
+        if r is None:
+            raise HttpError(404, "message-gone")
+        return chat_id, table, r[0], r[1], bool(r[2]), r[3]
+
+    def rx_info(self, conn, chat_id, q, user):
+        """Reactions (everyone's) and read receipts (only on YOUR messages) for this chat's messages from seq `rfrom` on."""
+        if "rfrom" not in q:
+            return {}
+        try:
+            rfrom = max(0, int(q["rfrom"] or 0))
+        except ValueError:
+            rfrom = 0
+        table, extra, args = ("messages", "", ()) if chat_id == "family" else ("room_messages", "AND m.room_id = ? ", (chat_id,))
+        reacts = {}
+        for mid, emo, uid in conn.execute(f"SELECT r.msg_id, r.emoji, r.user_id FROM reactions r JOIN {table} m ON m.id = r.msg_id "
+                                          f"WHERE r.chat_id = ? AND m.seq >= ? {extra}ORDER BY r.created LIMIT 5000",
+                                          (chat_id, rfrom) + args).fetchall():
+            reacts.setdefault(mid, {}).setdefault(emo, []).append(uid)
+        receipts = {}
+        for mid, uid, seen in conn.execute(f"SELECT rr.msg_id, rr.user_id, rr.seen FROM read_receipts rr JOIN {table} m ON m.id = rr.msg_id "
+                                           f"WHERE rr.chat_id = ? AND m.seq >= ? AND m.user_id = ? {extra}ORDER BY rr.seen LIMIT 5000",
+                                           (chat_id, rfrom, user["id"]) + args).fetchall():
+            receipts.setdefault(mid, []).append([uid, seen])
+        return {"rfrom": rfrom, "reacts": reacts, "receipts": receipts}
+
+    def chat_react(self):
+        """Add or take back one emoji reaction. One per person per emoji per message."""
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        mid, room, emo, on = str(data.get("id") or ""), str(data.get("room") or ""), str(data.get("emoji") or ""), data.get("on", True) is not False
+        if emo not in REACTIONS:
+            raise HttpError(400, "bad-reaction")
+        if not ID_RE.match(mid):
+            raise HttpError(404, "message-gone")
+        conn = self.conn()
+        tell = None
+        with DB_LOCK:
+            chat_id, _t, author, _img, sys_note, body = self.chat_msg(conn, user, room, mid)
+            if sys_note:
+                raise HttpError(400, "cant-react-to-note")
+            if on:
+                changed = conn.execute("INSERT OR IGNORE INTO reactions (chat_id, msg_id, user_id, emoji, created) VALUES (?, ?, ?, ?, ?)",
+                                       (chat_id, mid, user["id"], emo, c.now())).rowcount == 1
+                conn.commit()
+                if changed and author != user["id"] and author in notify.active_ids(conn) \
+                        and (chat_id == "family" or conn.execute("SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?", (chat_id, author)).fetchone()) \
+                        and notify.claim(conn, "react", mid, user["id"] + ":" + emo):   # never twice for the same person, message and emoji
+                    conn.commit()
+                    show_text = author in notify.previews_on(conn) and body
+                    tell = (author, {"t": "reaction", "title": "Family chat" if chat_id == "family" else f"Private chat with {user['name']}",
+                                     "body": f"{user['name']} reacted {REACTIONS[emo]} to your message"
+                                             + (f": \u201c{body[:80]}{'…' if len(body) > 80 else ''}\u201d" if show_text else ""),
+                                     "url": "/#chat", "tag": "react-" + ("chat" if chat_id == "family" else "room-" + chat_id)})
+            else:
+                changed = chatclean.remove_reaction(conn, chat_id, mid, user["id"], emo)
+        if changed:
+            bump()
+        if tell:
+            notify.enqueue([tell[0]], "reaction", tell[1])
+        return self.send(200, {"ok": True, "on": on})
+
+    def chat_seen(self):
+        """Read receipts: this person has the chat open and on screen up to message `seq`. Ignored if they turned
+        receipts off, or if their phone last said the app went to the background."""
+        user, sh, _ = self.session()
+        data = self.read_json(1024)
+        room = str(data.get("room") or "")
+        try:
+            seq = int(data.get("seq") or 0)
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad-request")
+        conn = self.conn()
+        if notify.is_hidden(sh):
+            return self.send(200, {"ok": True, "recorded": False})
+        with DB_LOCK:
+            if room:
+                self.my_room(conn, room, user)
+            if not notify.more_prefs(conn, user["id"])["receipts"]:
+                return self.send(200, {"ok": True, "recorded": False, "off": True})
+            if room:
+                n = conn.execute("INSERT OR IGNORE INTO read_receipts (chat_id, msg_id, user_id, seen) SELECT ?, m.id, ?, ? FROM room_messages m "
+                                 "WHERE m.room_id = ? AND m.seq <= ? AND m.user_id != ? AND m.sys = 0 AND NOT EXISTS "
+                                 "(SELECT 1 FROM read_receipts r WHERE r.msg_id = m.id AND r.user_id = ?) ORDER BY m.seq DESC LIMIT 200",
+                                 (room, user["id"], c.now(), room, seq, user["id"], user["id"])).rowcount
+            else:
+                n = conn.execute("INSERT OR IGNORE INTO read_receipts (chat_id, msg_id, user_id, seen) SELECT 'family', m.id, ?, ? FROM messages m "
+                                 "WHERE m.seq <= ? AND m.user_id != ? AND m.sys = 0 AND NOT EXISTS "
+                                 "(SELECT 1 FROM read_receipts r WHERE r.msg_id = m.id AND r.user_id = ?) ORDER BY m.seq DESC LIMIT 200",
+                                 (user["id"], c.now(), seq, user["id"], user["id"])).rowcount
+            conn.commit()
+        if n > 0:
+            bump()
+        return self.send(200, {"ok": True, "recorded": True, "new": max(0, n)})
+
+    def me_prefs(self):
+        """Choices that aren't about notifications (so they work even with notifications off): read receipts."""
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        if "receipts" not in data:
+            raise HttpError(400, "bad-request")
+        conn = self.conn()
+        with DB_LOCK:
+            conn.execute("INSERT INTO notify_more (user_id, receipts, updated) VALUES (?, ?, ?) "
+                         "ON CONFLICT(user_id) DO UPDATE SET receipts = excluded.receipts, updated = excluded.updated",
+                         (user["id"], int(bool(data["receipts"])), c.now()))
+            conn.commit()
+            out = {"receipts": notify.more_prefs(conn, user["id"])["receipts"]}
+        return self.send(200, {"ok": True, "chat_prefs": out})
+
+    def chat_prefs(self, conn, uid):
+        return {"receipts": notify.more_prefs(conn, uid)["receipts"]}
+
+    # ---- GIFs. A GIF in the collection and a GIF in a message never share a file: saving to the collection and
+    # sending from it each make a separate copy, so deleting (or a timer erasing) a message erases only that copy.
+    def gif_copy(self, conn, iid, user):
+        r = conn.execute("SELECT sha256, width, height, kind FROM images WHERE id = ?", (iid,)).fetchone()
+        if not r or r[3] != "gif":
+            raise HttpError(400, "not-a-gif")
+        try:
+            with open(c.p("db", "uploads", r[0][:2], r[0] + ".jpg"), "rb") as f:
+                data = f.read()
+        except OSError:
+            raise HttpError(404, "picture-missing")
+        return self.store_gif_copy(conn, data, r[1], r[2], user)
+
+    def store_gif_copy(self, conn, data, w, hgt, user):
+        key = hashlib.sha256(data + secrets.token_bytes(16)).hexdigest()   # its own file name, so it is its own copy
+        d = c.p("db", "uploads", key[:2])
+        c.ensure_dir(d)
+        c.atomic_write(os.path.join(d, key + ".jpg"), data, 0o640)
+        iid = "i-" + key[:32]
+        conn.execute("INSERT INTO images (id, sha256, bytes, width, height, user_id, created, kind) VALUES (?, ?, ?, ?, ?, ?, ?, 'gif')",
+                     (iid, key, len(data), w, hgt, user["id"], c.now()))
+        return iid
+
+    def gif_rows(self, conn, user):
+        names = self.names(conn)
+        rows = conn.execute("SELECT g.id, g.image_id, g.label, g.added_by, g.created, i.width, i.height FROM gifs g "
+                            "JOIN images i ON i.id = g.image_id ORDER BY g.created DESC LIMIT 500").fetchall()
+        return [{"id": r[0], "image": f"/api/images/{r[1]}.jpg", "label": r[2], "added_by": names.get(r[3], "Someone"),
+                 "mine": r[3] == user["id"], "can_remove": r[3] == user["id"] or user["role"] == "admin",
+                 "created": r[4], "w": r[5], "h": r[6]} for r in rows]
+
+    def gifs_get(self):
+        user, _, refresh = self.session()
+        conn = self.conn()
+        with DB_LOCK:
+            out = self.gif_rows(conn, user)
+        return self.send(200, {"gifs": out, "rev": REV[0]}, refresh)
+
+    def gif_label(self, v):
+        return clean_text(v, 40).replace("\n", " ")
+
+    def gifs_upload(self):
+        """Add a GIF from your phone straight into the family collection (raw GIF body; label in ?label=)."""
+        user, _, _ = self.session()
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "image/gif":
+            raise HttpError(415, "gif-only")
+        if disk_flags().get("uploads_paused"):
+            raise HttpError(507, "storage-almost-full")
+        from urllib.parse import unquote_plus
+        label = self.gif_label(unquote_plus(self.query().get("label", ""))[:200])
+        data, w, hgt = self.read_gif()
+        conn = self.conn()
+        with DB_LOCK:
+            iid = self.store_gif_copy(conn, data, w, hgt, user)
+            gid = "g-" + uuid.uuid4().hex
+            conn.execute("INSERT INTO gifs (id, image_id, label, added_by, created) VALUES (?, ?, ?, ?, ?)", (gid, iid, label, user["id"], c.now()))
+            conn.commit()
+            row = [g for g in self.gif_rows(conn, user) if g["id"] == gid]
+        bump()
+        return self.send(200, {"ok": True, "gif": row[0] if row else None})
+
+    def gifs_save(self):
+        """'Save to family GIFs' from a GIF in a chat you can see."""
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        mid, room = str(data.get("id") or ""), str(data.get("room") or "")
+        label = self.gif_label(data.get("label"))
+        if disk_flags().get("uploads_paused"):
+            raise HttpError(507, "storage-almost-full")
+        conn = self.conn()
+        with DB_LOCK:
+            if not ID_RE.match(mid):
+                raise HttpError(404, "message-gone")
+            _chat, _t, _a, image_id, _s, _b = self.chat_msg(conn, user, room, mid)
+            if not image_id:
+                raise HttpError(400, "not-a-gif")
+            iid = self.gif_copy(conn, image_id, user)
+            gid = "g-" + uuid.uuid4().hex
+            conn.execute("INSERT INTO gifs (id, image_id, label, added_by, created) VALUES (?, ?, ?, ?, ?)", (gid, iid, label, user["id"], c.now()))
+            conn.commit()
+            row = [g for g in self.gif_rows(conn, user) if g["id"] == gid]
+        bump()
+        return self.send(200, {"ok": True, "gif": row[0] if row else None})
+
+    def gifs_send(self):
+        """Send a GIF from the family collection into the family chat or one of your private chats (as its own copy)."""
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        gid, room, mid = str(data.get("gif") or ""), str(data.get("room") or ""), str(data.get("id") or "")
+        if not ID_RE.match(mid):
+            mid = "m-" + uuid.uuid4().hex
+        if disk_flags().get("uploads_paused"):
+            raise HttpError(507, "storage-almost-full")
+        conn = self.conn()
+        with DB_LOCK:
+            if room:
+                self.my_room(conn, room, user)
+            if conn.execute("SELECT 1 FROM messages WHERE id = ?", (mid,)).fetchone() or \
+                    conn.execute("SELECT 1 FROM room_messages WHERE id = ?", (mid,)).fetchone():
+                return self.send(200, {"ok": True, "id": mid, "again": True})   # a retry: already sent
+            g = conn.execute("SELECT image_id FROM gifs WHERE id = ?", (gid,)).fetchone()
+            if not g:
+                raise HttpError(404, "gif-gone")
+            iid = self.gif_copy(conn, g[0], user)
+            now = c.now()
+            if room:
+                conn.execute("INSERT INTO room_messages (id, room_id, user_id, body, image_id, created) VALUES (?, ?, ?, '', ?, ?)",
+                             (mid, room, user["id"], iid, now))
+                act = set(notify.active_ids(conn))
+                others = [r[0] for r in conn.execute("SELECT user_id FROM room_members WHERE room_id = ? AND user_id != ?", (room, user["id"])).fetchall() if r[0] in act]
+            else:
+                conn.execute("INSERT INTO messages (id, user_id, body, image_id, created) VALUES (?, ?, '', ?, ?)", (mid, user["id"], iid, now))
+                others = [r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0 AND id != ?", (user["id"],)).fetchall()]
+            conn.commit()
+            previews = notify.previews_on(conn)
+        bump()
+        for uid in others:
+            notify.enqueue([uid], "chat", {"t": "chat", "title": f"{user['name']} (private)" if room else user["name"],
+                                           "body": "sent a GIF" if uid in previews else
+                                           (f"New private message from {user['name']}" if room else f"New message from {user['name']}"),
+                                           "url": "/#chat", "tag": "room-" + room if room else "chat"})
+        return self.send(200, {"ok": True, "id": mid})
+
+    def gifs_remove(self):
+        """Remove a GIF from the family collection: the person who added it, or an admin. Erased for real."""
+        user, _, _ = self.session()
+        gid = str(self.read_json(1024).get("id") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            r = conn.execute("SELECT added_by FROM gifs WHERE id = ?", (gid,)).fetchone()
+            if not r:
+                return self.send(200, {"ok": True, "gone": True})
+            if r[0] != user["id"] and user["role"] != "admin":
+                raise HttpError(403, "only-your-own-gif")
+            chatclean.erase_collection_gif(conn, gid)
+        bump()
+        return self.send(200, {"ok": True})
+
     # ---------------------------------------------------------------- notifications
     def prefs(self, conn, uid):
         r = conn.execute("SELECT chat, calendar, reminders, preview FROM notify_prefs WHERE user_id = ?", (uid,)).fetchone()
         r = r or (1, 1, 1, 0)
-        return {"chat": bool(r[0]), "calendar": bool(r[1]), "reminders": bool(r[2]), "preview": bool(r[3])}
+        out = {"chat": bool(r[0]), "calendar": bool(r[1]), "reminders": bool(r[2]), "preview": bool(r[3])}
+        out.update(notify.more_prefs(conn, uid))
+        return out
 
     def push_key(self):
         self.session()
@@ -1013,14 +1687,35 @@ class Handler(BaseHTTPRequestHandler):
         conn = self.conn()
         with DB_LOCK:
             cur = self.prefs(conn, user["id"])
-            for k in ("chat", "calendar", "reminders", "preview"):
+            for k in ("chat", "calendar", "reminders", "preview", "cal_alerts", "reactions"):
                 if k in data:
                     cur[k] = bool(data[k])
+            if "grocery" in data:
+                if data["grocery"] not in ("each", "daily", "off"):
+                    raise HttpError(400, "bad-grocery-choice")
+                cur["grocery"] = data["grocery"]
+            if "grocery_time" in data:
+                cur["grocery_time"] = check_time(data["grocery_time"], "grocery-time") or "17:00"
+            if "caretaker" in data:
+                if user["role"] != "admin":
+                    raise HttpError(403, "admins-only")
+                if data["caretaker"] not in notify.CARETAKER_CHOICES:
+                    raise HttpError(400, "bad-caretaker-choice")
+                cur["caretaker"] = data["caretaker"]
             conn.execute("INSERT OR REPLACE INTO notify_prefs (user_id, chat, calendar, reminders, preview, updated) "
                          "VALUES (?, ?, ?, ?, ?, ?)", (user["id"], int(cur["chat"]), int(cur["calendar"]),
                                                      int(cur["reminders"]), int(cur["preview"]), c.now()))
+            conn.execute("INSERT INTO notify_more (user_id, cal_alerts, grocery, grocery_time, caretaker, reactions, updated) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                         "ON CONFLICT(user_id) DO UPDATE SET cal_alerts = excluded.cal_alerts, grocery = excluded.grocery, "
+                         "grocery_time = excluded.grocery_time, caretaker = excluded.caretaker, reactions = excluded.reactions, updated = excluded.updated",
+                         (user["id"], int(cur["cal_alerts"]), cur["grocery"], cur["grocery_time"], cur["caretaker"], int(cur["reactions"]), c.now()))
             conn.commit()
         return self.send(200, {"ok": True, "prefs": cur})
+
+    def caretaker_activity(self):
+        """The caretaker's plain-English activity list: admins only (a signed-in admin, or the owner page)."""
+        self.require_admin()
+        return self.send(200, {"days": activity.entries()})
 
     def push_test(self):
         user, _, _ = self.session()
@@ -1043,16 +1738,19 @@ class Handler(BaseHTTPRequestHandler):
         week = (datetime.date.fromisoformat(td) + datetime.timedelta(days=7)).isoformat()
         with DB_LOCK:
             items = self.grocery_items(conn)
-            msgs = self.msg_rows(conn.execute(self.MSG_SQL + "ORDER BY m.seq DESC LIMIT 3").fetchall()[::-1])
-            events = self.event_rows(conn.execute(self.EVENT_SQL + "WHERE e.deleted_at IS NULL AND e.day BETWEEN ? AND ? "
-                                                  "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time LIMIT 8", (td, week)).fetchall())
+            msgs = self.msg_rows(conn.execute(self.MSG_SQL + "WHERE m.sys = 0 ORDER BY m.seq DESC LIMIT 3").fetchall()[::-1])
+            names = self.names(conn)
+            events = self.event_rows(conn.execute(self.EVENT_SQL + "WHERE " + self.EVENT_WHERE +
+                                                  "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time LIMIT 8",
+                                                  (week, td, "," + user["id"] + ",")).fetchall(), names)
             rems = self.rem_rows(conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NULL AND r.due_day <= ? "
-                                              "ORDER BY r.due_ts LIMIT 10", (user["id"], td)).fetchall())
+                                              "ORDER BY r.due_ts LIMIT 10", self.rem_args(user) + (td,)).fetchall(), names)
+            cp = self.chat_prefs(conn, user["id"])
         open_items = [i for i in items if not i["checked"]]
         return self.send(200, {"greeting": f"{greet}, {user['name']}", "date_et": c.eastern_str(c.now()).rsplit(",", 1)[0],
                                "me": user, "members": [m for m in self.members(conn) if not m["disabled"]],
                                "grocery": {"open": len(open_items), "preview": [i["text"] for i in open_items[:5]]},
-                               "chat": msgs, "events": events, "reminders_due": rems, "today": td, "rev": REV[0]}, refresh)
+                               "chat": msgs, "events": events, "reminders_due": rems, "today": td, "chat_prefs": cp, "rev": REV[0]}, refresh)
 
     # ---------------------------------------------------------------- drills (test copy only)
     def drill_crash(self):
@@ -1113,6 +1811,22 @@ ROUTES = {
     ("POST", "/api/push/prefs"): Handler.push_prefs,
     ("POST", "/api/push/test"): Handler.push_test,
     ("POST", "/api/presence"): Handler.presence,
+    ("GET", "/api/rooms"): Handler.rooms_get,
+    ("POST", "/api/rooms"): Handler.rooms_make,
+    ("GET", "/api/rooms/msgs"): Handler.room_msgs_get,
+    ("POST", "/api/rooms/msgs"): Handler.room_msgs_post,
+    ("GET", "/api/caretaker/activity"): Handler.caretaker_activity,
+    ("GET", "/api/family/activity"): Handler.caretaker_activity,
+    ("POST", "/api/chat/delete"): Handler.chat_delete,
+    ("POST", "/api/chat/expire"): Handler.chat_expire,
+    ("POST", "/api/chat/react"): Handler.chat_react,
+    ("POST", "/api/chat/seen"): Handler.chat_seen,
+    ("POST", "/api/me/prefs"): Handler.me_prefs,
+    ("GET", "/api/gifs"): Handler.gifs_get,
+    ("POST", "/api/gifs/upload"): Handler.gifs_upload,
+    ("POST", "/api/gifs/save"): Handler.gifs_save,
+    ("POST", "/api/gifs/send"): Handler.gifs_send,
+    ("POST", "/api/gifs/remove"): Handler.gifs_remove,
     ("POST", "/api/drill/crash"): Handler.drill_crash,
     ("POST", "/api/drill/hang"): Handler.drill_hang,
 }
@@ -1120,6 +1834,7 @@ ROUTES = {
 
 def main():
     open_db()
+    chatclean.on_change = bump
     threading.Thread(target=notify.worker, args=(lambda: None if STATE["degraded"] or STATE["blocked"] else STATE["conn"], DB_LOCK),
                      daemon=True, name="notifier").start()
     srv = ThreadingHTTPServer((BIND, PORT), Handler)

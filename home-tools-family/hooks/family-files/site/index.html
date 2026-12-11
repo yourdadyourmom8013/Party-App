@@ -7,25 +7,45 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Family">
 <meta name="theme-color" content="#1f7a35">
+<meta name="family-version" content="0.5.0">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-192.png">
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/app-0.5.0.css">
 <title>Family</title>
 </head>
 <body>
 <div class="app">
   <header class="top"><h1 id="title">Today</h1><button class="link" id="mebtn">Me</button></header>
+  <div id="fatal" class="banner bad hidden" role="alert"><span id="fatal-text">Something didn&rsquo;t load.</span> <button id="fatal-reload" type="button">Reload</button></div>
   <div id="banner" class="banner hidden" role="status"></div>
-  <section id="v-today" class="view"><div class="wrap" id="today"><p class="small">Loading…</p></div></section>
+  <section id="v-today" class="view"><div class="wrap" id="today"><p class="small">Loading&hellip;</p></div></section>
   <section id="v-chat" class="view hidden">
     <div class="chat">
+      <div class="rooms" id="rooms"></div>
+      <p class="roomnote hidden" id="roomnote"></p>
+      <p class="expline"><button class="link" id="expbtn" type="button"></button></p>
       <div class="msgs" id="msgs"><p class="small" id="older-wrap"><button class="link" id="older">Show earlier messages</button></p><div id="msglist"></div></div>
+      <div class="attach hidden" id="attach"></div>
       <form class="composer" id="composer">
         <button type="button" id="photo" title="Add a picture" aria-label="Add a picture">📷</button>
+        <button type="button" id="gifbtn" class="gifbtn" title="Family GIFs" aria-label="Family GIFs">GIF</button>
         <input type="file" id="file" accept="image/*" class="hidden">
         <textarea id="text" rows="1" placeholder="Message" maxlength="4000"></textarea>
         <button class="primary" type="submit" id="send">Send</button>
       </form>
+    </div>
+  </section>
+  <section id="v-calendar" class="view hidden">
+    <div class="wrap">
+      <div class="row monthbar"><button class="link" id="mprev" aria-label="Previous month">&#8249;</button><h2 id="mname">Calendar</h2><button class="link" id="mnext" aria-label="Next month">&#8250;</button><button class="primary" id="addevent">Add</button></div>
+      <div class="month" id="mgrid"></div>
+      <div id="elist"><p class="small">Loading the calendar&hellip;</p></div>
+    </div>
+  </section>
+  <section id="v-reminders" class="view hidden">
+    <div class="wrap">
+      <div class="row"><button class="primary" id="addrem">Add a reminder</button><button class="link" id="showdone">Show done</button></div>
+      <div id="rlist"><p class="small">Loading reminders&hellip;</p></div>
     </div>
   </section>
   <section id="v-grocery" class="view hidden">
@@ -38,19 +58,6 @@
       <div id="gdone"></div>
     </div>
   </section>
-  <section id="v-calendar" class="view hidden">
-    <div class="wrap">
-      <div class="row monthbar"><button class="link" id="mprev" aria-label="Previous month">&#8249;</button><h2 id="mname"></h2><button class="link" id="mnext" aria-label="Next month">&#8250;</button><button class="primary" id="addevent">Add</button></div>
-      <div class="month" id="mgrid"></div>
-      <div id="elist"></div>
-    </div>
-  </section>
-  <section id="v-reminders" class="view hidden">
-    <div class="wrap">
-      <div class="row"><button class="primary" id="addrem">Add a reminder</button><button class="link" id="showdone">Show done</button></div>
-      <div id="rlist"></div>
-    </div>
-  </section>
   <nav class="tabs">
     <button data-tab="today" class="on">Today</button>
     <button data-tab="chat">Chat</button>
@@ -60,6 +67,7 @@
   </nav>
 </div>
 <div class="sheet hidden" id="sheet"><div class="panel" id="panel"></div></div>
-<script src="/app.js"></script>
+<script src="/boot.js"></script>
+<script src="/app-0.5.0.js"></script>
 </body>
 </html>

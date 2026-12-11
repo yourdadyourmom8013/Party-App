@@ -1,4 +1,4 @@
-"""Phone notifications for the Family app (web push), Phase 3.
+"""Phone notifications for the Family app (web push), Phase 3, extended in 0.4.0.
 
 The api decides WHO gets a notification and WHAT it says; the small Node helper (push/push-helper.mjs,
 127.0.0.1 only) holds the private notification key, encrypts and sends to Apple's/Google's push service.
@@ -9,18 +9,27 @@ Rules:
   the app is being used, automatically, no setting). Decided here on the server, so the phone never gets a
   push it would have to hide. The service worker also checks for a visible window as a backup.
 - The test button always shows a notification.
-- Each person chooses chat / calendar / reminders, and whether chat notifications show the message text.
+- Each person chooses chat / new calendar events / event alerts / reminders / groceries (every item, one summary a day
+  at a time they pick, or off), and whether chat and grocery notifications show the text (off by default).
+- 0.4.0: only people who can see something are ever told about it ("who can see it": everyone, or chosen people).
+- 0.5.0: "Katie reacted ❤️ to your message" goes only to the message's author (never for your own reaction, at most
+  once per person, message and emoji, and only if their "Reactions to my messages" choice is on). Read receipts never
+  notify anyone.
+- Scheduled notifications (event alerts, "remind again", the daily grocery summary) are recorded in the database
+  BEFORE they are sent, so a restart never sends one twice.
 - Push addresses and keys are never logged. A phone the push service says is gone is marked off, not deleted.
 """
 import datetime
 import hashlib
 import json
+import os
 import queue
 import re
 import threading
 import time
 import urllib.request
 
+import chatclean
 import common as c
 
 PUSH_URL = None
@@ -91,6 +100,14 @@ def is_open(session_hash):
         return beat_ok or wait_ok
 
 
+def is_hidden(session_hash):
+    """0.5.0 (read receipts): True if this phone's last word was "the app went to the background". A chat only counts
+    as seen while the app is on screen, so a 'seen' report from a phone in this state is ignored."""
+    with PLOCK:
+        p = PRESENCE.get(session_hash)
+        return bool(p) and p["hidden"] > max(p["beat"], p["start"])
+
+
 # ---------------------------------------------------------------- checks
 def b64u_len(s):
     import base64
@@ -148,10 +165,19 @@ def public_key():
 def send_to_user(conn, lock, uid, kind, payload, skip_open=True):
     """Send now to every active phone of one person. Returns (sent, failed, skipped_open)."""
     with lock:
-        if kind != "test":
+        if kind in ("chat", "event", "reminder"):
             pr = conn.execute("SELECT chat, calendar, reminders FROM notify_prefs WHERE user_id = ?", (uid,)).fetchone()
             col = {"chat": 0, "event": 1, "reminder": 2}[kind]
             if pr is not None and not pr[col]:
+                return 0, 0, 0
+        elif kind == "alert":
+            if not more_prefs(conn, uid)["cal_alerts"]:
+                return 0, 0, 0
+        elif kind == "reaction":   # 0.5.0: "Reactions to my messages" (on by default)
+            if not more_prefs(conn, uid)["reactions"]:
+                return 0, 0, 0
+        elif kind == "grocery":
+            if more_prefs(conn, uid)["grocery"] == "off":
                 return 0, 0, 0
         subs = conn.execute("SELECT endpoint_hash, endpoint, p256dh, auth, session_hash FROM push_subs "
                             "WHERE user_id = ? AND disabled_at IS NULL", (uid,)).fetchall()
@@ -163,7 +189,7 @@ def send_to_user(conn, lock, uid, kind, payload, skip_open=True):
         status = 0
         try:
             status = int(helper("POST", "/send", {"subscription": {"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth}},
-                                                  "payload": payload, "ttl": 3600 if kind == "chat" else 6 * 3600,
+                                                  "payload": payload, "ttl": 3600 if kind in ("chat", "reaction") else 6 * 3600,
                                                   "urgency": "high"}).get("status", 0))
         except Exception as e:
             STATS["last_error"] = c.scrub(type(e).__name__, 40)
@@ -205,25 +231,252 @@ def fmt_when(day, hhmm):
     return s
 
 
+# ---------------------------------------------------------------- who may see / hear about something (0.4.0)
+# visible_to is stored as ",id1,id2," (NULL = everyone). Simple text, no JSON functions needed, and ids never
+# contain commas. The same rule is used by the api for every list, Today and every notification.
+def vis_list(v):
+    return [x for x in (v or "").split(",") if x] if v else None
+
+
+def vis_store(ids):
+    return ("," + ",".join(sorted(set(ids))) + ",") if ids is not None else None
+
+
+def active_ids(conn):
+    return [r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0 ORDER BY created").fetchall()]
+
+
+def audience(conn, visible_to):
+    """Everyone who can see an item (active people only)."""
+    act = active_ids(conn)
+    lst = vis_list(visible_to)
+    return act if lst is None else [u for u in act if u in lst]
+
+
+def reminder_audience(conn, scope, assignee, creator, visible_to):
+    if assignee:
+        return [assignee] if assignee in active_ids(conn) else []
+    if visible_to:
+        return audience(conn, visible_to)
+    if scope == "personal":
+        return [creator]
+    return active_ids(conn)
+
+
+MORE_DEFAULT = {"cal_alerts": True, "grocery": "daily", "grocery_time": "17:00", "caretaker": "problems", "reactions": True, "receipts": True}
+CARETAKER_CHOICES = ("problems", "all", "off")
+
+
+def more_prefs(conn, uid):
+    r = conn.execute("SELECT cal_alerts, grocery, grocery_time, caretaker, reactions, receipts FROM notify_more WHERE user_id = ?", (uid,)).fetchone()
+    if not r:
+        return dict(MORE_DEFAULT)
+    return {"cal_alerts": bool(r[0]), "grocery": r[1] if r[1] in ("each", "daily", "off") else "daily",
+            "grocery_time": r[2] or "17:00", "caretaker": r[3] if r[3] in CARETAKER_CHOICES else "problems",
+            "reactions": bool(r[4]), "receipts": bool(r[5])}
+
+
+def previews_on(conn):
+    return {r[0] for r in conn.execute("SELECT user_id FROM notify_prefs WHERE preview = 1").fetchall()}
+
+
+def claim(conn, kind, item_id, fire_key):
+    """Record a scheduled notification as sent. False if it already was (so it is never sent twice)."""
+    return conn.execute("INSERT OR IGNORE INTO sent_alerts (kind, item_id, fire_key, sent) VALUES (?, ?, ?, ?)",
+                        (kind, item_id, fire_key, c.now())).rowcount == 1
+
+
+# ---------------------------------------------------------------- event alerts (before an event starts)
+ALERT_MIN = {"at": 0, "15m": 15, "1h": 60, "1d": 1440}
+ALERTS = ("none", "at", "15m", "1h", "1d")
+ALERT_DEFAULT = "1h"
+LATE_OK_S = c.env_int("ALERT_LATE_OK_S", 2 * 3600)  # the Umbrel was off at alert time: still send if less late than this
+ALLDAY_ALERT = "08:00"
+
+
+def alert_fire(day, start, alert):
+    """When an event's alert goes off (epoch seconds), or None.
+    With a start time: that many minutes before it. All-day (or multi-day without a time): 8:00 AM on the first day,
+    or 8:00 AM the day before for "1 day before". A multi-day event alerts once, for its first day."""
+    alert = alert if alert in ALERTS else ALERT_DEFAULT
+    if alert == "none":
+        return None
+    if start:
+        return c.et_ts(day, start) - ALERT_MIN[alert] * 60
+    d = datetime.date.fromisoformat(day)
+    if alert == "1d":
+        d -= datetime.timedelta(days=1)
+    return c.et_ts(d.isoformat(), ALLDAY_ALERT)
+
+
+def event_alerts(conn, lock):
+    now = c.now()
+    today = c.eastern(now).date()
+    lo, hi = (today - datetime.timedelta(days=1)).isoformat(), (today + datetime.timedelta(days=2)).isoformat()
+    out = []
+    with lock:
+        rows = conn.execute("SELECT id, title, day, end_day, start_time, alert, visible_to, updated FROM events "
+                            "WHERE deleted_at IS NULL AND day BETWEEN ? AND ?", (lo, hi)).fetchall()
+        for eid, title, day, end_day, start, alert, vis, updated in rows:
+            fire = alert_fire(day, start, alert)
+            if fire is None or fire > now:
+                continue
+            if fire < updated - 5:
+                continue  # made or moved after its alert time: no surprise alert for something you just typed
+            if now - fire > LATE_OK_S:
+                continue
+            if not claim(conn, "event", eid, f"{int(fire)}"):
+                continue
+            ev_day = datetime.date.fromisoformat(day)
+            rel = {0: "Today", 1: "Tomorrow"}.get((ev_day - today).days, fmt_when(day, None))
+            body = f"{title[:100]}: {rel}" + (f", {fmt_when(day, start).split(', ', 1)[1]}" if start else "")
+            if end_day and end_day > day:
+                body += f" (until {fmt_when(end_day, None)})"
+            out.append((audience(conn, vis), {"t": "alert", "title": "Coming up", "body": body,
+                                              "url": "/#calendar", "tag": "al-" + eid}))
+        conn.commit()
+    return out
+
+
+# ---------------------------------------------------------------- "remind again until done"
+NAG_S = {"15m": 900, "1h": 3600, "1d": 86400}
+# no repeat reminders between 10 PM and 7 AM Eastern (the first "it's due" one still comes); tests can set "0-0"
+NAG_QUIET = tuple(int(x) for x in os.environ.get("NAG_QUIET_HOURS", "22-7").split("-"))
+
+
+def reminder_nags(conn, lock):
+    now = c.now()
+    hr = c.eastern(now).hour
+    if NAG_QUIET[0] != NAG_QUIET[1] and (hr >= NAG_QUIET[0] or hr < NAG_QUIET[1]):
+        return []
+    out = []
+    with lock:
+        rows = conn.execute("SELECT id, title, nag, nag_last, notified_at, scope, assignee, created_by, visible_to, due_ts "
+                            "FROM reminders WHERE done_at IS NULL AND deleted_at IS NULL AND notified_at IS NOT NULL "
+                            "AND nag IN ('15m', '1h', '1d') AND due_ts <= ?", (now,)).fetchall()
+        for rid, title, nag, last, told, scope, assignee, creator, vis, due_ts in rows:
+            since = max(last or 0, told or 0, due_ts)
+            if now - since < NAG_S[nag]:
+                continue
+            conn.execute("UPDATE reminders SET nag_last = ? WHERE id = ?", (now, rid))
+            out.append((reminder_audience(conn, scope, assignee, creator, vis),
+                        {"t": "reminder", "title": "Still to do", "body": title[:120], "url": "/#reminders", "tag": "rem-" + rid}))
+        conn.commit()
+    return out
+
+
+# ---------------------------------------------------------------- groceries: one summary a day
+def grocery_summaries(conn, lock):
+    now = c.now()
+    et = c.eastern(now)
+    today = et.date().isoformat()
+    hhmm = f"{et.hour:02d}:{et.minute:02d}"
+    out = []
+    with lock:
+        prev = previews_on(conn)
+        for uid in active_ids(conn):
+            pr = more_prefs(conn, uid)
+            if pr["grocery"] != "daily" or hhmm < pr["grocery_time"]:
+                continue
+            r = conn.execute("SELECT grocery_last_day, grocery_last_ts FROM notify_more WHERE user_id = ?", (uid,)).fetchone()
+            if r and r[0] == today:
+                continue
+            since = (r[1] if r and r[1] else now - 86400)
+            items = conn.execute("SELECT g.text, u.name FROM grocery g LEFT JOIN users u ON u.id = g.added_by WHERE g.created > ? "
+                                 "AND g.added_by != ? AND g.archived_at IS NULL AND g.checked = 0 ORDER BY g.created",
+                                 (since, uid)).fetchall()
+            conn.execute("INSERT INTO notify_more (user_id, updated, grocery_last_day, grocery_last_ts) VALUES (?, ?, ?, ?) "
+                         "ON CONFLICT(user_id) DO UPDATE SET grocery_last_day = excluded.grocery_last_day, "
+                         "grocery_last_ts = excluded.grocery_last_ts", (uid, now, today, now))
+            if not items:
+                continue  # sent only if something new was added
+            n = len(items)
+            names = sorted({x[1] or "Someone" for x in items})
+            body = f"{n} new {'thing' if n == 1 else 'things'} on the grocery list (from {', '.join(names)})"
+            if uid in prev:
+                body += ": " + ", ".join(x[0] for x in items[:6]) + ("…" if n > 6 else "")
+            out.append(([uid], {"t": "grocery", "title": "Groceries", "body": body[:200], "url": "/#grocery", "tag": "groc"}))
+        conn.commit()
+    return out
+
+
 def due_reminders(conn, lock):
     """Reminders that just came due -> who to tell. Marks them told first (never twice)."""
     now = c.now()
     out = []
     with lock:
-        rows = conn.execute("SELECT id, title, due_day, due_time, scope, assignee, created_by, due_ts FROM reminders "
+        rows = conn.execute("SELECT id, title, due_day, due_time, scope, assignee, created_by, due_ts, visible_to FROM reminders "
                             "WHERE done_at IS NULL AND deleted_at IS NULL AND notified_at IS NULL AND due_ts <= ?", (now,)).fetchall()
-        for rid, title, day, tm, scope, assignee, creator, due_ts in rows:
+        for rid, title, day, tm, scope, assignee, creator, due_ts, vis in rows:
             conn.execute("UPDATE reminders SET notified_at = ? WHERE id = ?", (now, rid))
             if now - due_ts > 12 * 3600:
                 continue  # long overdue (e.g. the Umbrel was off): don't wake anyone for it now
-            if scope == "personal":
-                who = [creator]
-            elif assignee:
-                who = [assignee]
-            else:
-                who = [r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0").fetchall()]
+            who = reminder_audience(conn, scope, assignee, creator, vis)
             out.append((who, {"t": "reminder", "title": "Reminder", "body": title[:120] + (" (due " + fmt_when(day, tm) + ")" if tm else ""),
                               "url": "/#reminders", "tag": "rem-" + rid}))
+        conn.commit()
+    return out
+
+
+# ---------------------------------------------------------------- caretaker alerts to admins (0.4.0)
+# The caretaker (a separate program) drops one small file per noteworthy event into status/alerts/. Here each one
+# becomes a phone notification for admins, depending on their choice on Me: Problems only (default) / Everything / Off.
+# Routine events (a safety copy made, a problem cleared) only go to admins who chose Everything.
+# Flood control, kept in the database so a restart doesn't reset it: the same kind of alert at most once per 30 minutes
+# per person, and at most 6 caretaker alerts per person per hour (one "more news" note says so).
+CT_SAME_GAP_S = c.env_int("CARETAKER_SAME_GAP_S", 1800)
+CT_MAX_PER_HOUR = c.env_int("CARETAKER_MAX_PER_HOUR", 6)
+CT_STALE_S = 24 * 3600
+
+
+def caretaker_alerts(conn, lock):
+    """Returns [(uid, payload)] to send now. Consumes the hand-off files."""
+    d = c.p("status", "alerts")
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".json"))[:40]
+    except OSError:
+        return []
+    items = []
+    for n in names:
+        path = os.path.join(d, n)
+        rec = c.read_json(path)
+        try:
+            os.remove(path)   # our own hand-off file
+        except OSError:
+            pass
+        if isinstance(rec, dict) and rec.get("level") in ("problem", "routine") and isinstance(rec.get("text"), str) \
+                and c.now() - float(rec.get("ts") or 0) < CT_STALE_S:
+            items.append(rec)
+    if not items:
+        return []
+    out = []
+    now = c.now()
+    with lock:
+        admins = conn.execute("SELECT u.id, COALESCE(m.caretaker, 'problems') FROM users u LEFT JOIN notify_more m ON m.user_id = u.id "
+                              "WHERE u.role = 'admin' AND u.disabled = 0").fetchall()
+        for uid, mode in admins:
+            if mode not in ("problems", "all"):
+                continue
+            held = 0
+            for rec in items:
+                if rec["level"] == "routine" and mode != "all":
+                    continue
+                key = uid + ":" + str(rec.get("key", ""))[:80]
+                if conn.execute("SELECT 1 FROM sent_alerts WHERE kind = 'caretaker' AND item_id = ? AND sent > ?", (key, now - CT_SAME_GAP_S)).fetchone():
+                    continue
+                n = conn.execute("SELECT COUNT(*) FROM sent_alerts WHERE kind = 'caretaker' AND item_id LIKE ? AND sent > ?",
+                                 (uid + ":%", now - 3600)).fetchone()[0]
+                if n >= CT_MAX_PER_HOUR:
+                    held += 1
+                    continue
+                conn.execute("INSERT OR IGNORE INTO sent_alerts (kind, item_id, fire_key, sent) VALUES ('caretaker', ?, ?, ?)",
+                             (key, f"{now:.3f}", now))
+                out.append((uid, {"t": "caretaker", "title": "Family caretaker", "body": rec["text"][:160], "url": "/", "tag": "caretaker"}))
+            if held and not conn.execute("SELECT 1 FROM sent_alerts WHERE kind = 'caretaker' AND item_id = ? AND sent > ?",
+                                         (uid + ":more", now - 3600)).fetchone():
+                conn.execute("INSERT OR IGNORE INTO sent_alerts (kind, item_id, fire_key, sent) VALUES ('caretaker', ?, ?, ?)", (uid + ":more", f"{now:.3f}", now))
+                out.append((uid, {"t": "caretaker", "title": "Family caretaker", "body": "More news from the caretaker. Open the status page to see it.",
+                                  "url": "/", "tag": "caretaker"}))
         conn.commit()
     return out
 
@@ -245,9 +498,21 @@ def worker(get_conn, lock):
                 send_to_user(conn, lock, uid, kind, payload)
             if time.time() - last_scan > scan_every:
                 last_scan = time.time()
-                for who, payload in due_reminders(conn, lock):
+                try:
+                    chatclean.sweep(conn, lock)   # disappearing messages: erase what has expired
+                except Exception as e:
+                    c.log("api", "sweep_error", kind=c.scrub(type(e).__name__, 40))
+                for who, payload in due_reminders(conn, lock) + reminder_nags(conn, lock):
                     for u in who:
                         send_to_user(conn, lock, u, "reminder", payload)
+                for uid2, payload in caretaker_alerts(conn, lock):
+                    send_to_user(conn, lock, uid2, "caretaker", payload)
+                for who, payload in event_alerts(conn, lock):
+                    for u in who:
+                        send_to_user(conn, lock, u, "alert", payload)
+                for who, payload in grocery_summaries(conn, lock):
+                    for u in who:
+                        send_to_user(conn, lock, u, "grocery", payload)
         except Exception as e:  # never let the notifier take the app down
             STATS["last_error"] = c.scrub(type(e).__name__, 40)
             c.log("api", "notifier_error", kind=c.scrub(type(e).__name__, 40))

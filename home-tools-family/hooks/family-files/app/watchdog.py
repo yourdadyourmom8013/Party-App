@@ -20,6 +20,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import activity
 import common as c
 import menu
 
@@ -119,7 +120,7 @@ def make_snapshot(reason):
     c.log("watchdog", "snapshot", file=meta["file"], ok=meta["ok"], reason=reason)
     c.events_append("snapshot", "Made a checked copy of the family database." if meta["ok"]
                     else "A copy of the family database failed its check. It was kept and marked bad.",
-                    ok=meta["ok"], file=meta["file"])
+                    ok=meta["ok"], file=meta["file"], reason=reason, kept=c.good_copies())
     return meta
 
 
@@ -488,6 +489,10 @@ def check():
         open_incident("snapshot-stale", {"newest_good_copy_age_hours": round((c.now() - lv["created"]) / 3600, 1) if lv else None})
     else:
         close_incident("snapshot-stale")
+    try:   # one tally per check; the status page shows a single "checked everything" line per day
+        activity.note_check(not (wstate().get("open_incidents") or {}))
+    except Exception as e:
+        c.log("watchdog", "tally_error", error=c.scrub(repr(e), 80))
 
 
 # ---------------------------------------------------------------- status page
@@ -579,6 +584,7 @@ def write_status():
     if daily:
         parts.append(f"<h2>Nightly note from the caretaker</h2><p>{E(c.scrub(daily.get('summary', ''), 600))}</p>"
                      f"<p class='small'>{E(c.scrub(daily.get('source', ''), 60))}, {E(c.eastern_str(daily.get('created')))}</p>")
+    parts.append("""<h2>What the caretaker did</h2><div id="activity" data-state="loading"><p class="small">Loading\u2026</p></div>""")
     parts.append("<h2>Recent events</h2><ul>")
     for ev in reversed(c.events_tail(15)):
         parts.append(f"<li><span class='small'>{E(c.eastern_str(ev.get('ts')))}</span> {E(str(ev.get('message', '')))}</li>")
@@ -624,6 +630,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/admin/api/pin-status" and self.admin():
             return self.send(200, {"pin_set": pin_is_set()})
+        if path == "/admin/api/activity" and self.admin():
+            return self.send(200, {"days": activity.entries()})
         if path == "/admin/api/requests" and self.admin():
             return self.send(200, {"pending": [{"id": r["id"], "card": r["card"], "expires": r["expires"]}
                                                for r in requests_all() if r["status"] == "pending" and c.now() < r["expires"]]})
