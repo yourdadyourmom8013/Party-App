@@ -1,7 +1,7 @@
 version: "3.7"
 
-# Home Tools "Family" app, version 0.2.0 (Phase 2): family chat, grocery list and Today screen, all behind
-# sign-in, on the Phase 1 safety net (watchdog + snapshots + status page + approvals) and the local-only AI
+# Home Tools "Family" app, version 0.3.0 (Phase 3): family chat, grocery list, shared calendar, reminders,
+# Today screen and phone notifications, all behind sign-in, on the Phase 1 safety net (watchdog + snapshots + status page + approvals) and the local-only AI
 # explainer that uses the Umbrel's own Ollama app.
 # The app's code lives in hooks/family-files/ because Umbrel's Update button re-copies only this file,
 # umbrel-app.yml and the hooks/ folder. Family data stays in data/ and is never replaced by an update.
@@ -53,6 +53,8 @@ services:
       DISK_CRIT_PCT: "90"
       # The private Tailscale address (not a secret). Used only to build sign-in links.
       FAMILY_PUBLIC_URL: https://umbrel-1.tailf45ab6.ts.net:8447
+      # The notification helper below (same private loopback, not reachable from anywhere else).
+      PUSH_URL: http://127.0.0.1:8091
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/healthz', timeout=4)"]
       interval: 30s
@@ -66,6 +68,37 @@ services:
       - ${APP_DATA_DIR}/data/control:/data/control
       - ${APP_DATA_DIR}/data/status:/data/status
       - ${APP_DATA_DIR}/data/logs:/data/logs
+
+  push:
+    # NEW in 0.3.0 (why docker-compose.yml changed): phone notifications need a small helper that holds the
+    # app's private notification key and sends to Apple's/Google's push service. Same stock Node.js image and
+    # same proven pattern as Eyes 1.1.5. Shares web's network namespace and listens on 127.0.0.1:8091 only:
+    # not published on any port, nginx never passes anything to it, only the Family api can ask it to send.
+    # Starts as root just long enough to hand its data folder to uid 1000, then drops to 1000 for good.
+    image: node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
+    restart: on-failure
+    network_mode: "service:web"
+    depends_on:
+      - web
+    mem_limit: 64m
+    command: ["node", "/app/push-helper.mjs"]
+    environment:
+      FAMILY_PUSH_DATA: /data
+      FAMILY_PUSH_PORT: "8091"
+      FAMILY_PUSH_HOST: 127.0.0.1
+      FAMILY_PUSH_RUN_AS: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${APP_DATA_DIR}/hooks/family-files/push:/app:ro
+      - ${APP_DATA_DIR}/data/push:/data
 
   watchdog:
     image: python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e

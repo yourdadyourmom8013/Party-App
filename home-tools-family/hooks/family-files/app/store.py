@@ -44,6 +44,28 @@ CREATE TABLE IF NOT EXISTS grocery (
   checked INTEGER NOT NULL DEFAULT 0, checked_by TEXT, checked_at REAL, archived_at REAL, updated REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS grocery_active ON grocery (archived_at, checked);
 """,
+    3: """
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', day TEXT NOT NULL,
+  start_time TEXT, end_time TEXT, for_user TEXT, created_by TEXT NOT NULL, created REAL NOT NULL,
+  updated REAL NOT NULL, deleted_at REAL);
+CREATE INDEX IF NOT EXISTS events_day ON events (day, deleted_at);
+CREATE TABLE IF NOT EXISTS reminders (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', due_day TEXT NOT NULL, due_time TEXT,
+  due_ts REAL NOT NULL, scope TEXT NOT NULL CHECK (scope IN ('personal', 'family')), assignee TEXT,
+  created_by TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, done_at REAL, done_by TEXT,
+  notified_at REAL, deleted_at REAL);
+CREATE INDEX IF NOT EXISTS reminders_due ON reminders (done_at, deleted_at, due_ts);
+CREATE TABLE IF NOT EXISTS push_subs (
+  endpoint_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, session_hash TEXT, endpoint TEXT NOT NULL,
+  p256dh TEXT NOT NULL, auth TEXT NOT NULL, device TEXT, created REAL NOT NULL, updated REAL NOT NULL,
+  last_ok REAL, failures INTEGER NOT NULL DEFAULT 0, disabled_at REAL);
+CREATE INDEX IF NOT EXISTS push_subs_user ON push_subs (user_id, disabled_at);
+CREATE TABLE IF NOT EXISTS notify_prefs (
+  user_id TEXT PRIMARY KEY, chat INTEGER NOT NULL DEFAULT 1, calendar INTEGER NOT NULL DEFAULT 1,
+  reminders INTEGER NOT NULL DEFAULT 1, preview INTEGER NOT NULL DEFAULT 0,
+  updated REAL NOT NULL);
+""",
 }
 LATEST = max(MIGRATIONS)
 

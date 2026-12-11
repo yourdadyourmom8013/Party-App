@@ -1,7 +1,7 @@
 /* Family app service worker: keeps the app's own files on the phone so it opens without a connection.
    It never stores family data (chat, groceries, pictures); the page keeps a small copy itself and clears it
    on sign-out. API calls always go to the network. */
-var CACHE = 'family-shell-0.2.0';
+var CACHE = 'family-shell-0.3.0';
 var SHELL = ['/', '/app.js', '/app.css', '/login.html', '/login.js', '/trouble.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', function (e) {
@@ -54,4 +54,32 @@ self.addEventListener('fetch', function (e) {
       });
     }));
   }
+});
+
+// ---------------------------------------------------------------- phone notifications
+// The Umbrel already skips phones where Family is open and on screen. Backup check here: if a Family window is
+// visible and focused when a push arrives, don't pop anything up (the open app refreshes by itself).
+// The test notification always shows.
+self.addEventListener('push', function (e) {
+  var d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+    var inUse = list.some(function (c) { return c.visibilityState === 'visible' && c.focused; });
+    if (inUse && d.t !== 'test') return;
+    return self.registration.showNotification(String(d.title || 'Family').slice(0, 80), {
+      body: String(d.body || '').slice(0, 200), tag: String(d.tag || 'family'), icon: '/icon-192.png', badge: '/icon-192.png',
+      data: { url: typeof d.url === 'string' && d.url.charAt(0) === '/' ? d.url : '/' }
+    });
+  }));
+});
+
+self.addEventListener('notificationclick', function (e) {
+  e.notification.close();
+  var url = (e.notification.data && e.notification.data.url) || '/';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+    for (var i = 0; i < list.length; i++) {
+      if ('focus' in list[i]) { if ('navigate' in list[i]) list[i].navigate(url).catch(function () {}); return list[i].focus(); }
+    }
+    return self.clients.openWindow(url);
+  }));
 });

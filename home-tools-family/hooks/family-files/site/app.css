@@ -50,3 +50,24 @@ input[type=text], textarea, select { width: 100%; padding: .65rem .8rem; border:
 .sheet .panel { background: var(--bg); width: 100%; max-height: 90%; overflow-y: auto; border-radius: 1rem 1rem 0 0; padding: 1rem 1rem calc(env(safe-area-inset-bottom) + 1rem); }
 .code { font: 600 1.5rem ui-monospace, monospace; letter-spacing: .1em; background: var(--card); padding: .6rem; border-radius: .6rem; text-align: center; user-select: all; }
 .row { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; margin: .4rem 0; }
+/* calendar */
+.tabs button { font-size: .8rem; }
+.monthbar h2 { flex: 1; text-align: center; margin: 0; font-size: 1.1rem; }
+.month { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; margin-bottom: 1rem; }
+.month .dow { text-align: center; font-size: .75rem; color: var(--muted); padding: .2rem 0; }
+.month button.day { padding: .45rem 0 .55rem; border-radius: .5rem; background: none; position: relative; font-size: .95rem; }
+.month button.day.other { color: var(--muted); opacity: .5; }
+.month button.day.today { font-weight: 700; color: var(--green); }
+.month button.day.sel { background: var(--green); color: #fff; }
+.month button.day.has::after { content: ""; position: absolute; left: 50%; bottom: .2rem; width: .3rem; height: .3rem; margin-left: -.15rem; border-radius: 50%; background: currentColor; }
+.ev { display: flex; gap: .7rem; padding: .6rem .2rem; border-bottom: 1px solid var(--line); cursor: pointer; }
+.ev .when { flex: none; width: 5.5rem; color: var(--muted); font-size: .9rem; }
+.ev .what { flex: 1; overflow-wrap: anywhere; }
+.daylabel { margin: 1rem 0 .2rem; font-size: .9rem; font-weight: 600; }
+.item.overdue .due { color: #b3261e; font-weight: 600; }
+label.check { display: flex; gap: .6rem; align-items: center; margin: .5rem 0; }
+label.check input { width: 1.3rem; height: 1.3rem; accent-color: var(--green); }
+input[type=date], input[type=time] { width: 100%; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--bg); color: inherit; }
+.form label.f { display: block; margin: .7rem 0 .2rem; font-size: .9rem; color: var(--muted); }
+.onoff { font-weight: 700; }
+.onoff.on { color: var(--green); }

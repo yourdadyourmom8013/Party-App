@@ -4,12 +4,12 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.2.0"
-tagline: Private family chat and grocery list, reached only through Tailscale
+version: "0.3.0"
+tagline: Private family chat, calendar, reminders and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
-  reached only through Tailscale. Version 0.2 has sign-in with one-time codes (no passwords), family chat
-  with pictures, a shared grocery list and a Today screen, and works on a phone's Home Screen even with a weak
+  reached only through Tailscale. Version 0.3 has sign-in with one-time codes (no passwords), family chat
+  with pictures, a shared grocery list, a shared calendar, reminders, phone notifications and a Today screen, and works on a phone's Home Screen even with a weak
   connection. Underneath is the safety net: nightly checked copies of the database (kept, never deleted),
   automatic restarts (at most 3 an hour), a status page, and a local AI (using your Umbrel's Ollama app,
   nothing sent to the internet) that explains problems in plain English. Anything bigger than a restart waits
@@ -31,7 +31,11 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  0.2.0: family chat (text and pictures), shared grocery list, Today screen, sign-in with one-time codes
+  0.3.0: shared family calendar, reminders (personal or family, with who it's for), and phone notifications
+  for reminders, new chat messages and new calendar events (turn them on in Settings from the Home Screen
+  icon). No notifications pop up while you are using the app. A checked copy of the database is saved before
+  the update adds the new tables; nothing existing is changed.
+  Earlier, 0.2.0: family chat (text and pictures), shared grocery list, Today screen, sign-in with one-time codes
   made on the owner page. The old public test board is retired (its notes are kept in the database).
   Before changing anything, the app saves a checked copy of the database. The app's code now lives in
   hooks/family-files so future updates deliver new code.

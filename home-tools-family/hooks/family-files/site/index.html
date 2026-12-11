@@ -38,9 +38,24 @@
       <div id="gdone"></div>
     </div>
   </section>
+  <section id="v-calendar" class="view hidden">
+    <div class="wrap">
+      <div class="row monthbar"><button class="link" id="mprev" aria-label="Previous month">&#8249;</button><h2 id="mname"></h2><button class="link" id="mnext" aria-label="Next month">&#8250;</button><button class="primary" id="addevent">Add</button></div>
+      <div class="month" id="mgrid"></div>
+      <div id="elist"></div>
+    </div>
+  </section>
+  <section id="v-reminders" class="view hidden">
+    <div class="wrap">
+      <div class="row"><button class="primary" id="addrem">Add a reminder</button><button class="link" id="showdone">Show done</button></div>
+      <div id="rlist"></div>
+    </div>
+  </section>
   <nav class="tabs">
     <button data-tab="today" class="on">Today</button>
     <button data-tab="chat">Chat</button>
+    <button data-tab="calendar">Calendar</button>
+    <button data-tab="reminders">Reminders</button>
     <button data-tab="grocery">Groceries</button>
   </nav>
 </div>

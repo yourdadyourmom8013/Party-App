@@ -1,4 +1,4 @@
-"""Family app backend, Phase 2 (version 1 of the real app): sign-in, family chat, grocery list, Today.
+"""Family app backend (0.3.0): sign-in, family chat, grocery list, shared calendar, reminders, Today, phone notifications.
 
 Every family endpoint needs a signed-in session. The only things that answer without one are:
   GET  /api/healthz          liveness (no family data)
@@ -13,6 +13,10 @@ Signed in (session cookie "fam_s"):
   GET  /api/images/<id>.jpg
   POST /api/chat {id, body, image_id?}  POST /api/images (raw JPEG)  POST /api/grocery {id, text}
   POST /api/grocery/check {id, checked}  POST /api/grocery/clear-checked  POST /api/auth/logout
+  GET  /api/events?from=&to=   POST /api/events {id,title,day,start_time,end_time,for_user,note}  POST /api/events/delete {id}
+  GET  /api/reminders?show=open|done  POST /api/reminders {id,title,due_day,due_time,scope,assignee,note}
+  POST /api/reminders/done {id,done}  POST /api/reminders/delete {id}
+  GET  /api/push/key  POST /api/push/subscribe|unsubscribe|state|prefs|test  POST /api/presence {visible}
 Admins (a signed-in admin, or the owner page behind the Umbrel login):
   GET  /api/family/members        (/admin/api/family/members)
   POST /api/family/code {name, role} or {user_id}   (/admin/api/family/code)
@@ -37,8 +41,11 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import datetime
+
 import common as c
 import jpeg
+import notify
 import store
 
 PORT = c.env_int("API_PORT", 8080)
@@ -55,6 +62,10 @@ MAX_TEXT = 4000
 LONGPOLL_S = c.env_float("LONGPOLL_S", 25)
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L look-alikes
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+ALLDAY_REMINDER_TIME = "08:00"  # an all-day reminder comes due at 8:00 AM ET
+notify.configure(os.environ.get("PUSH_URL", "http://127.0.0.1:8091"), os.environ.get("PUSH_TEST_HOSTS", ""))
 
 DB_LOCK = threading.Lock()
 STATE = {"conn": None, "degraded": False, "detail": "", "started": c.now(), "blocked": ""}
@@ -152,6 +163,45 @@ def user_row(r):
 
 def eastern_hour():
     return c.eastern(c.now()).hour
+
+
+def today_et():
+    return c.eastern(c.now()).date().isoformat()
+
+
+def check_day(v, field="day"):
+    v = str(v or "")
+    if not DAY_RE.match(v):
+        raise HttpError(400, "bad-" + field)
+    try:
+        d = datetime.date.fromisoformat(v)
+    except ValueError:
+        raise HttpError(400, "bad-" + field)
+    if not 2000 <= d.year <= 2100:
+        raise HttpError(400, "bad-" + field)
+    return v
+
+
+def check_time(v, field="time"):
+    if v in (None, ""):
+        return None
+    v = str(v)
+    if not TIME_RE.match(v):
+        raise HttpError(400, "bad-" + field)
+    return v
+
+
+def et_ts(day, hhmm):
+    """Eastern-Time wall clock -> epoch seconds (handles daylight saving without a time zone database)."""
+    hh, mm = map(int, (hhmm or ALLDAY_REMINDER_TIME).split(":"))
+    naive = datetime.datetime.combine(datetime.date.fromisoformat(day), datetime.time(hh, mm))
+    base = (naive - datetime.datetime(1970, 1, 1)).total_seconds()
+    off = c.eastern_offset_hours(base + 5 * 3600)
+    return base - off * 3600
+
+
+def clean_text(v, n):
+    return re.sub(r"[ \t]+", " ", str(v or "").replace("\r\n", "\n")).strip()[:n]
 
 
 class HttpError(Exception):
@@ -425,6 +475,8 @@ class Handler(BaseHTTPRequestHandler):
             with DB_LOCK:
                 STATE["conn"].execute("UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
                                       (c.now(), h(tok)))
+                STATE["conn"].execute("UPDATE push_subs SET disabled_at = ? WHERE session_hash = ? AND disabled_at IS NULL",
+                                      (c.now(), h(tok)))
                 STATE["conn"].commit()
         return self.send(200, {"ok": True}, [self.cookie("", 0)])
 
@@ -507,10 +559,12 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("UPDATE users SET disabled = 1 WHERE id = ?", (uid,))
                 conn.execute("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now, uid))
                 conn.execute("UPDATE signin_codes SET expires = ? WHERE user_id = ? AND used_at IS NULL", (now, uid))
+                conn.execute("UPDATE push_subs SET disabled_at = ? WHERE user_id = ? AND disabled_at IS NULL", (now, uid))
             elif action == "enable":
                 conn.execute("UPDATE users SET disabled = 0 WHERE id = ?", (uid,))
             elif action == "signout":
                 conn.execute("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now, uid))
+                conn.execute("UPDATE push_subs SET disabled_at = ? WHERE user_id = ? AND disabled_at IS NULL", (now, uid))
             conn.commit()
         c.log("api", "member_" + action, user=uid)
         bump()
@@ -518,16 +572,29 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------------- change feed
     def wait(self):
-        user, _, _ = self.session()
+        user, sh, _ = self.session()
         try:
             rev = int(self.query().get("rev", "0"))
         except ValueError:
             rev = 0
         deadline = time.monotonic() + LONGPOLL_S
-        with CHANGE:
-            while REV[0] == rev and time.monotonic() < deadline:
-                CHANGE.wait(timeout=max(0.1, deadline - time.monotonic()))
+        notify.wait_started(sh)  # this phone has the app open and on screen
+        try:
+            with CHANGE:
+                while REV[0] == rev and time.monotonic() < deadline:
+                    CHANGE.wait(timeout=max(0.1, deadline - time.monotonic()))
+        finally:
+            notify.wait_ended(sh)
         return self.send(200, {"rev": REV[0]})
+
+    def presence(self):
+        _, sh, _ = self.session()
+        data = self.read_json(256)
+        if data.get("visible"):
+            notify.heartbeat(sh)
+        else:
+            notify.went_hidden(sh)
+        return self.send(200, {"ok": True})
 
     # ---------------------------------------------------------------- chat
     def msg_rows(self, rows):
@@ -566,11 +633,20 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(400, "picture-not-found")
             if not body and not image_id:
                 raise HttpError(400, "empty-message")
-            conn.execute("INSERT OR IGNORE INTO messages (id, user_id, body, image_id, created) VALUES (?, ?, ?, ?, ?)",
-                         (mid, user["id"], body, image_id, c.now()))
+            fresh = conn.execute("INSERT OR IGNORE INTO messages (id, user_id, body, image_id, created) VALUES (?, ?, ?, ?, ?)",
+                                 (mid, user["id"], body, image_id, c.now())).rowcount == 1
             conn.commit()
-            seq = conn.execute("SELECT seq FROM messages WHERE id = ?", (mid,)).fetchone()[0]
+            row = conn.execute("SELECT seq, created FROM messages WHERE id = ?", (mid,)).fetchone()
+            seq = row[0]
+            others = [r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0 AND id != ?", (user["id"],)).fetchall()]
+            previews = {r[0] for r in conn.execute("SELECT user_id FROM notify_prefs WHERE preview = 1").fetchall()}
         bump()
+        if fresh:  # a retried send (same id) never notifies twice
+            for uid in others:
+                text = (body[:120] + ("…" if len(body) > 120 else "")) if body else "sent a picture"
+                notify.enqueue([uid], "chat", {"t": "chat", "title": user["name"],
+                                               "body": text if uid in previews else f"New message from {user['name']}",
+                                               "url": "/#chat", "tag": "chat"})
         return self.send(200, {"ok": True, "id": mid, "seq": seq})
 
     # ---------------------------------------------------------------- pictures
@@ -690,20 +766,293 @@ class Handler(BaseHTTPRequestHandler):
         bump()
         return self.send(200, {"ok": True, "archived": cur.rowcount})
 
+
+    # ---------------------------------------------------------------- calendar
+    def member_ids(self, conn):
+        return {r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0").fetchall()}
+
+    def event_rows(self, rows):
+        return [{"id": r[0], "title": r[1], "note": r[2], "day": r[3], "start_time": r[4], "end_time": r[5],
+                 "all_day": r[4] is None, "for_user": r[6], "for_name": r[7], "created_by": r[8], "by_name": r[9],
+                 "updated": r[10]} for r in rows]
+
+    EVENT_SQL = ("SELECT e.id, e.title, e.note, e.day, e.start_time, e.end_time, e.for_user, fu.name, e.created_by, cu.name, "
+                 "e.updated FROM events e LEFT JOIN users fu ON fu.id = e.for_user LEFT JOIN users cu ON cu.id = e.created_by ")
+
+    def events_get(self):
+        user, _, refresh = self.session()
+        q = self.query()
+        start = check_day(q.get("from") or today_et(), "from")
+        end = check_day(q.get("to") or (datetime.date.fromisoformat(start) + datetime.timedelta(days=62)).isoformat(), "to")
+        if end < start or (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days > 400:
+            raise HttpError(400, "bad-range")
+        conn = self.conn()
+        with DB_LOCK:
+            rows = conn.execute(self.EVENT_SQL + "WHERE e.deleted_at IS NULL AND e.day BETWEEN ? AND ? "
+                                "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time, e.title LIMIT 1000", (start, end)).fetchall()
+        return self.send(200, {"events": self.event_rows(rows), "from": start, "to": end, "today": today_et(), "rev": REV[0]}, refresh)
+
+    def events_save(self):
+        user, _, _ = self.session()
+        data = self.read_json(8192)
+        title = clean_text(data.get("title"), 120).replace("\n", " ")
+        if not title:
+            raise HttpError(400, "empty-title")
+        day = check_day(data.get("day"))
+        start = None if data.get("all_day") else check_time(data.get("start_time"), "start-time")
+        end = check_time(data.get("end_time"), "end-time") if start else None
+        if end and end <= start:
+            raise HttpError(400, "end-before-start")
+        note = clean_text(data.get("note"), 1000)
+        for_user = str(data.get("for_user") or "") or None
+        eid = str(data.get("id") or "")
+        conn = self.conn()
+        now = c.now()
+        with DB_LOCK:
+            if for_user and for_user not in self.member_ids(conn):
+                raise HttpError(400, "no-such-person")
+            row = conn.execute("SELECT deleted_at FROM events WHERE id = ?", (eid,)).fetchone() if ID_RE.match(eid) else None
+            if row and row[0] is not None:
+                raise HttpError(404, "event-was-deleted")
+            if row:
+                conn.execute("UPDATE events SET title = ?, note = ?, day = ?, start_time = ?, end_time = ?, for_user = ?, "
+                             "updated = ? WHERE id = ?", (title, note, day, start, end, for_user, now, eid))
+                isnew = False
+            else:
+                if not ID_RE.match(eid):
+                    eid = "e-" + uuid.uuid4().hex
+                isnew = conn.execute("INSERT OR IGNORE INTO events (id, title, note, day, start_time, end_time, for_user, created_by, "
+                                     "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                     (eid, title, note, day, start, end, for_user, user["id"], now, now)).rowcount == 1
+            conn.commit()
+            others = sorted(self.member_ids(conn) - {user["id"]})
+        bump()
+        if isnew and day >= today_et():
+            notify.enqueue(others, "event", {"t": "event", "title": f"New on the calendar ({user['name']})",
+                                             "body": f"{title[:100]}, {notify.fmt_when(day, start)}", "url": "/#calendar",
+                                             "tag": "ev-" + eid})
+        return self.send(200, {"ok": True, "id": eid})
+
+    def events_delete(self):
+        user, _, _ = self.session()
+        eid = str(self.read_json(1024).get("id") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            n = conn.execute("UPDATE events SET deleted_at = ?, updated = ? WHERE id = ? AND deleted_at IS NULL",
+                             (c.now(), c.now(), eid)).rowcount
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True, "changed": n})
+
+    # ---------------------------------------------------------------- reminders
+    REM_SQL = ("SELECT r.id, r.title, r.note, r.due_day, r.due_time, r.scope, r.assignee, au.name, r.created_by, cu.name, "
+               "r.done_at, du.name, r.due_ts FROM reminders r LEFT JOIN users au ON au.id = r.assignee "
+               "LEFT JOIN users cu ON cu.id = r.created_by LEFT JOIN users du ON du.id = r.done_by ")
+
+    def rem_rows(self, rows):
+        now = c.now()
+        return [{"id": r[0], "title": r[1], "note": r[2], "due_day": r[3], "due_time": r[4], "scope": r[5],
+                 "assignee": r[6], "assignee_name": r[7], "created_by": r[8], "by_name": r[9], "done": r[10] is not None,
+                 "done_name": r[11], "overdue": r[10] is None and r[12] < now and (r[4] is not None or r[3] < today_et())}
+                for r in rows]
+
+    VISIBLE_REM = "r.deleted_at IS NULL AND (r.scope = 'family' OR r.created_by = ?) "
+
+    def reminders_get(self):
+        user, _, refresh = self.session()
+        done = self.query().get("show") == "done"
+        conn = self.conn()
+        with DB_LOCK:
+            if done:
+                rows = conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NOT NULL "
+                                    "ORDER BY r.done_at DESC LIMIT 100", (user["id"],)).fetchall()
+            else:
+                rows = conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NULL "
+                                    "ORDER BY r.due_ts, r.title LIMIT 500", (user["id"],)).fetchall()
+        return self.send(200, {"reminders": self.rem_rows(rows), "today": today_et(), "rev": REV[0]}, refresh)
+
+    def own_reminder(self, conn, rid, user):
+        row = conn.execute("SELECT scope, created_by, deleted_at FROM reminders WHERE id = ?", (rid,)).fetchone()
+        if not row or row[2] is not None or (row[0] == "personal" and row[1] != user["id"]):
+            raise HttpError(404, "no-such-reminder")
+        return row
+
+    def reminders_save(self):
+        user, _, _ = self.session()
+        data = self.read_json(8192)
+        title = clean_text(data.get("title"), 120).replace("\n", " ")
+        if not title:
+            raise HttpError(400, "empty-title")
+        day = check_day(data.get("due_day"), "due-day")
+        tm = check_time(data.get("due_time"), "due-time")
+        scope = "personal" if data.get("scope") == "personal" else "family"
+        assignee = (str(data.get("assignee") or "") or None) if scope == "family" else None
+        note = clean_text(data.get("note"), 1000)
+        due = et_ts(day, tm)
+        rid = str(data.get("id") or "")
+        conn = self.conn()
+        now = c.now()
+        with DB_LOCK:
+            if assignee and assignee not in self.member_ids(conn):
+                raise HttpError(400, "no-such-person")
+            exists = ID_RE.match(rid) and conn.execute("SELECT 1 FROM reminders WHERE id = ?", (rid,)).fetchone()
+            if exists:
+                self.own_reminder(conn, rid, user)
+                # changing the due time re-arms the notification (only if the new time is still ahead)
+                conn.execute("UPDATE reminders SET title = ?, note = ?, due_day = ?, due_time = ?, due_ts = ?, scope = ?, "
+                             "assignee = ?, updated = ?, notified_at = CASE WHEN due_ts != ? AND ? > ? THEN NULL "
+                             "ELSE notified_at END WHERE id = ?",
+                             (title, note, day, tm, due, scope, assignee, now, due, due, now, rid))
+            else:
+                if not ID_RE.match(rid):
+                    rid = "r-" + uuid.uuid4().hex
+                # already past when made: don't notify about it
+                conn.execute("INSERT OR IGNORE INTO reminders (id, title, note, due_day, due_time, due_ts, scope, assignee, "
+                             "created_by, created, updated, notified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                             (rid, title, note, day, tm, due, scope, assignee, user["id"], now, now, now if due <= now else None))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True, "id": rid})
+
+    def reminders_done(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        rid = str(data.get("id") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            self.own_reminder(conn, rid, user)
+            if data.get("done", True):
+                conn.execute("UPDATE reminders SET done_at = COALESCE(done_at, ?), done_by = COALESCE(done_by, ?), updated = ? "
+                             "WHERE id = ?", (c.now(), user["id"], c.now(), rid))
+            else:
+                conn.execute("UPDATE reminders SET done_at = NULL, done_by = NULL, updated = ? WHERE id = ?", (c.now(), rid))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True})
+
+    def reminders_delete(self):
+        user, _, _ = self.session()
+        rid = str(self.read_json(1024).get("id") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            self.own_reminder(conn, rid, user)
+            conn.execute("UPDATE reminders SET deleted_at = ?, updated = ? WHERE id = ?", (c.now(), c.now(), rid))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True})
+
+    # ---------------------------------------------------------------- notifications
+    def prefs(self, conn, uid):
+        r = conn.execute("SELECT chat, calendar, reminders, preview FROM notify_prefs WHERE user_id = ?", (uid,)).fetchone()
+        r = r or (1, 1, 1, 0)
+        return {"chat": bool(r[0]), "calendar": bool(r[1]), "reminders": bool(r[2]), "preview": bool(r[3])}
+
+    def push_key(self):
+        self.session()
+        try:
+            key = notify.public_key()
+        except Exception:
+            raise HttpError(503, "notifications-not-ready")
+        return self.send(200, {"publicKey": key})
+
+    def read_sub(self, data):
+        sub = data.get("subscription") or {}
+        endpoint = str(sub.get("endpoint") or "")
+        keys = sub.get("keys") or {}
+        p256dh, auth = str(keys.get("p256dh") or ""), str(keys.get("auth") or "")
+        if not notify.endpoint_ok(endpoint):
+            raise HttpError(400, "push-service-not-allowed")
+        if notify.b64u_len(p256dh) != 65 or notify.b64u_len(auth) != 16:
+            raise HttpError(400, "bad-subscription")
+        return endpoint, p256dh, auth
+
+    def push_subscribe(self):
+        user, sh, _ = self.session()
+        endpoint, p256dh, auth = self.read_sub(self.read_json(4096))
+        device = c.scrub(self.headers.get("User-Agent", ""), 60)
+        eh = notify.ehash(endpoint)
+        now = c.now()
+        conn = self.conn()
+        with DB_LOCK:
+            conn.execute("INSERT INTO push_subs (endpoint_hash, user_id, session_hash, endpoint, p256dh, auth, device, created, updated) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(endpoint_hash) DO UPDATE SET user_id = excluded.user_id, "
+                         "session_hash = excluded.session_hash, p256dh = excluded.p256dh, auth = excluded.auth, "
+                         "device = excluded.device, updated = excluded.updated, failures = 0, disabled_at = NULL",
+                         (eh, user["id"], sh, endpoint, p256dh, auth, device, now, now))
+            conn.execute("INSERT OR IGNORE INTO notify_prefs (user_id, updated) VALUES (?, ?)", (user["id"], now))
+            conn.commit()
+        c.log("api", "push_on", user=user["id"])
+        return self.send(200, {"ok": True, "on": True})
+
+    def push_unsubscribe(self):
+        user, _, _ = self.session()
+        data = self.read_json(4096)
+        endpoint = str((data.get("subscription") or {}).get("endpoint") or data.get("endpoint") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            conn.execute("UPDATE push_subs SET disabled_at = ? WHERE endpoint_hash = ? AND user_id = ? AND disabled_at IS NULL",
+                         (c.now(), notify.ehash(endpoint), user["id"]))
+            conn.commit()
+        c.log("api", "push_off", user=user["id"])
+        return self.send(200, {"ok": True, "on": False})
+
+    def push_state(self):
+        user, _, _ = self.session()
+        endpoint = str(self.read_json(4096).get("endpoint") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            on = bool(endpoint) and conn.execute("SELECT 1 FROM push_subs WHERE endpoint_hash = ? AND user_id = ? AND disabled_at IS NULL",
+                                                 (notify.ehash(endpoint), user["id"])).fetchone() is not None
+            phones = conn.execute("SELECT COUNT(*) FROM push_subs WHERE user_id = ? AND disabled_at IS NULL", (user["id"],)).fetchone()[0]
+            prefs = self.prefs(conn, user["id"])
+        return self.send(200, {"on": on, "devices_on": phones, "prefs": prefs, "helper": notify.helper_health()})
+
+    def push_prefs(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        conn = self.conn()
+        with DB_LOCK:
+            cur = self.prefs(conn, user["id"])
+            for k in ("chat", "calendar", "reminders", "preview"):
+                if k in data:
+                    cur[k] = bool(data[k])
+            conn.execute("INSERT OR REPLACE INTO notify_prefs (user_id, chat, calendar, reminders, preview, updated) "
+                         "VALUES (?, ?, ?, ?, ?, ?)", (user["id"], int(cur["chat"]), int(cur["calendar"]),
+                                                     int(cur["reminders"]), int(cur["preview"]), c.now()))
+            conn.commit()
+        return self.send(200, {"ok": True, "prefs": cur})
+
+    def push_test(self):
+        user, _, _ = self.session()
+        conn = self.conn()
+        # the test always shows, even with the app open (that's when you press it)
+        sent, failed, _ = notify.send_to_user(conn, DB_LOCK, user["id"], "test",
+                                              {"t": "test", "title": "Family", "body": "Test notification: it works!",
+                                               "url": "/#settings", "tag": "test"}, skip_open=False)
+        if not sent and not failed:
+            raise HttpError(400, "notifications-not-on")
+        return self.send(200, {"ok": sent > 0, "sent": sent, "failed": failed})
+
     # ---------------------------------------------------------------- today
     def today(self):
         user, _, refresh = self.session()
         conn = self.conn()
         hr = eastern_hour()
         greet = "Good morning" if 4 <= hr < 12 else "Good afternoon" if 12 <= hr < 17 else "Good evening"
+        td = today_et()
+        week = (datetime.date.fromisoformat(td) + datetime.timedelta(days=7)).isoformat()
         with DB_LOCK:
             items = self.grocery_items(conn)
             msgs = self.msg_rows(conn.execute(self.MSG_SQL + "ORDER BY m.seq DESC LIMIT 3").fetchall()[::-1])
+            events = self.event_rows(conn.execute(self.EVENT_SQL + "WHERE e.deleted_at IS NULL AND e.day BETWEEN ? AND ? "
+                                                  "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time LIMIT 8", (td, week)).fetchall())
+            rems = self.rem_rows(conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NULL AND r.due_day <= ? "
+                                              "ORDER BY r.due_ts LIMIT 10", (user["id"], td)).fetchall())
         open_items = [i for i in items if not i["checked"]]
         return self.send(200, {"greeting": f"{greet}, {user['name']}", "date_et": c.eastern_str(c.now()).rsplit(",", 1)[0],
                                "me": user, "members": [m for m in self.members(conn) if not m["disabled"]],
                                "grocery": {"open": len(open_items), "preview": [i["text"] for i in open_items[:5]]},
-                               "chat": msgs, "coming_soon": ["Shared calendar", "Reminders"], "rev": REV[0]}, refresh)
+                               "chat": msgs, "events": events, "reminders_due": rems, "today": td, "rev": REV[0]}, refresh)
 
     # ---------------------------------------------------------------- drills (test copy only)
     def drill_crash(self):
@@ -750,6 +1099,20 @@ ROUTES = {
     ("POST", "/api/family/disable"): lambda s: s._set_user("disable"),
     ("POST", "/api/family/enable"): lambda s: s._set_user("enable"),
     ("POST", "/api/family/signout"): lambda s: s._set_user("signout"),
+    ("GET", "/api/events"): Handler.events_get,
+    ("POST", "/api/events"): Handler.events_save,
+    ("POST", "/api/events/delete"): Handler.events_delete,
+    ("GET", "/api/reminders"): Handler.reminders_get,
+    ("POST", "/api/reminders"): Handler.reminders_save,
+    ("POST", "/api/reminders/done"): Handler.reminders_done,
+    ("POST", "/api/reminders/delete"): Handler.reminders_delete,
+    ("GET", "/api/push/key"): Handler.push_key,
+    ("POST", "/api/push/subscribe"): Handler.push_subscribe,
+    ("POST", "/api/push/unsubscribe"): Handler.push_unsubscribe,
+    ("POST", "/api/push/state"): Handler.push_state,
+    ("POST", "/api/push/prefs"): Handler.push_prefs,
+    ("POST", "/api/push/test"): Handler.push_test,
+    ("POST", "/api/presence"): Handler.presence,
     ("POST", "/api/drill/crash"): Handler.drill_crash,
     ("POST", "/api/drill/hang"): Handler.drill_hang,
 }
@@ -757,6 +1120,8 @@ ROUTES = {
 
 def main():
     open_db()
+    threading.Thread(target=notify.worker, args=(lambda: None if STATE["degraded"] or STATE["blocked"] else STATE["conn"], DB_LOCK),
+                     daemon=True, name="notifier").start()
     srv = ThreadingHTTPServer((BIND, PORT), Handler)
     srv.daemon_threads = True
     c.log("api", "listening", port=PORT, version=c.VERSION, drills=DRILLS)
