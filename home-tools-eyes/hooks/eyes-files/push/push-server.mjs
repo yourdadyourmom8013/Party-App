@@ -1,6 +1,6 @@
 // server/push-server.mjs
 import { createServer } from "node:http";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lchownSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // server/webpush.mjs
@@ -2044,8 +2044,10 @@ function startPushServer({
 } = {}) {
   let writable = true;
   const keyFile = join(dataDir, "vapid.json");
+  let subsLocked = false;
   const subsFile = join(dataDir, "subscriptions.json");
   function save(file, value) {
+    if (file === subsFile && subsLocked) return false;
     try {
       mkdirSync(dataDir, { recursive: true });
       const temp = `${file}.tmp`;
@@ -2061,26 +2063,48 @@ function startPushServer({
     }
   }
   function load(file) {
+    let text;
     try {
-      if (!existsSync(file)) return null;
-      return JSON.parse(readFileSync(file, "utf8"));
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") return { missing: true };
+      return { unreadable: true };
+    }
+    try {
+      return { value: JSON.parse(text) };
     } catch {
-      return null;
+      return { unreadable: true };
     }
   }
-  let jwk = load(keyFile);
-  if (!jwk || jwk.crv !== "P-256" || !jwk.d) {
+  const keyLoad = load(keyFile);
+  let jwk = keyLoad.value;
+  if (keyLoad.unreadable) {
     jwk = generateVapidKeys();
-    save(keyFile, jwk);
-    log("made a new notification key (kept private in the app data folder)");
-  } else {
+    writable = false;
+    log("warning: the saved notification key exists but could not be read; using a temporary key and NOT changing the saved file");
+  } else if (jwk && jwk.crv === "P-256" && jwk.d) {
     try {
       chmodSync(keyFile, 384);
     } catch {
     }
+  } else if (!keyLoad.missing) {
+    jwk = generateVapidKeys();
+    writable = false;
+    log("warning: the saved notification key file is not a usable key; using a temporary key and NOT changing the saved file");
+  } else {
+    jwk = generateVapidKeys();
+    save(keyFile, jwk);
+    log("made a new notification key (kept private in the app data folder)");
   }
   const publicKey = vapidPublicKey(jwk);
-  let state = load(subsFile);
+  const subsLoad = load(subsFile);
+  let state = subsLoad.value;
+  subsLocked = Boolean(subsLoad.unreadable);
+  if (subsLocked) log("warning: the saved notification list exists but could not be read; leaving it untouched");
+  if (!subsLocked && !subsLoad.missing && (!state || state.v !== 1 || typeof state.subs !== "object")) {
+    subsLocked = true;
+    log("warning: the saved notification list is not readable as a list; leaving it untouched");
+  }
   if (!state || state.v !== 1 || typeof state.subs !== "object") state = emptyState();
   const gate = createGate();
   const replay = /* @__PURE__ */ new Map();
@@ -2255,26 +2279,56 @@ function startPushServer({
     });
   });
 }
-function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1000") {
-  if (typeof process.getuid !== "function" || process.getuid() !== 0) return "not-root";
-  const [uid, gid] = runAs.split(":").map(Number);
-  if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid === 0) throw new Error("EYES_PUSH_RUN_AS must be a non-root uid:gid");
-  mkdirSync(dataDir, { recursive: true });
-  const info = statSync(dataDir);
-  if (info.uid !== uid || info.gid !== gid) chownSync(dataDir, uid, gid);
-  chmodSync(dataDir, 448);
-  for (const name of ["vapid.json", "subscriptions.json"]) {
-    const file = join(dataDir, name);
-    if (existsSync(file)) {
-      chownSync(file, uid, gid);
-      chmodSync(file, 384);
+function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1000", log = (line) => console.log(`[eyes-push] ${line}`)) {
+  const warn = (text) => {
+    log(`note: ${text}`);
+  };
+  const attempt = (what, fn) => {
+    try {
+      fn();
+      return true;
+    } catch (error) {
+      warn(`could not ${what} (${error.code || "error"}); carrying on`);
+      return false;
     }
+  };
+  const owned = (path) => {
+    try {
+      const info = lstatSync(path);
+      return { uid: info.uid, gid: info.gid, link: info.isSymbolicLink() };
+    } catch {
+      return null;
+    }
+  };
+  const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+  let uid = null;
+  let gid = null;
+  if (isRoot) {
+    [uid, gid] = runAs.split(":").map(Number);
+    if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid === 0) throw new Error("EYES_PUSH_RUN_AS must be a non-root uid:gid");
+    attempt("create the data folder", () => mkdirSync(dataDir, { recursive: true }));
+    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join(dataDir, name))]) {
+      const info = owned(path);
+      if (!info || info.link) continue;
+      if (info.uid !== uid || info.gid !== gid) attempt(`give ${path === dataDir ? "the data folder" : "a data file"} to uid ${uid}`, () => lchownSync(path, uid, gid));
+    }
+    attempt("clear extra groups", () => process.setgroups?.([gid]));
+    attempt("switch group", () => process.setgid(gid));
+    attempt("switch user", () => process.setuid(uid));
+    if (process.getuid() === 0) warn("still running as root");
   }
-  process.setgroups?.([gid]);
-  process.setgid(gid);
-  process.setuid(uid);
-  if (process.getuid() === 0) throw new Error("could not leave root");
-  return "dropped";
+  const me = typeof process.getuid === "function" ? process.getuid() : null;
+  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join(dataDir, name), 384])]) {
+    const info = owned(path);
+    if (!info || info.link) continue;
+    if (me !== null && info.uid !== me) {
+      warn("a data file belongs to another user; leaving its permissions alone");
+      continue;
+    }
+    attempt("set private permissions", () => chmodSync(path, mode));
+  }
+  if (!isRoot) return "not-root";
+  return process.getuid() === 0 ? "root" : "dropped";
 }
 if (process.argv[1] && /push-server(\.bundle)?\.mjs$/.test(process.argv[1]) && !process.env.VITEST) {
   const stop = () => process.exit(0);
