@@ -1,4 +1,4 @@
-"""Family app backend (0.5.0): sign-in, family chat, private chats, grocery list, shared calendar, reminders, Today,
+"""Family app backend (0.6.0): sign-in, family chat, private chats, grocery list, shared calendar, reminders, Today,
 phone notifications; 0.5.0 adds emoji reactions, GIFs (from the phone and the family GIF collection) and read receipts.
 
 0.4.0 privacy rule ("who can see it"): an event, a reminder or a private chat is shown, counted, put on Today and
@@ -29,6 +29,8 @@ Signed in (session cookie "fam_s"):
   0.5.0: POST /api/chat/react {id, room?, emoji, on}   POST /api/chat/seen {room?, seq}   POST /api/me/prefs {receipts}
   GET /api/gifs  POST /api/gifs/upload?label= (raw GIF)  POST /api/gifs/save {id, room?, label}
   POST /api/gifs/send {gif, id, room?}  POST /api/gifs/remove {id}
+  0.6.0: POST /api/react {kind: event|reminder|grocery, id, emoji, on}   reactions on events, reminders and grocery items
+  (returned with the lists as "rx": {emoji: [user ids]}, only for items the person can see)
   GET /api/chat and /api/rooms/msgs also take rfrom=SEQ and then add the reactions (and, for your own messages, the read
   receipts) of the messages from that number on. All of these follow the same rule as messages: members of that chat
   only; admins and the owner page get nothing extra. Nothing here ever contacts anything outside the Umbrel.
@@ -886,6 +888,11 @@ class Handler(BaseHTTPRequestHandler):
         conn = self.conn()
         with DB_LOCK:
             items = self.grocery_items(conn)
+            chatclean.sweep_item_reactions(conn)
+            rx = self.item_reacts(conn, "grocery")
+        for i in items:
+            if i["id"] in rx:
+                i["rx"] = rx[i["id"]]
         return self.send(200, {"items": items, "rev": REV[0]}, refresh)
 
     def grocery_add(self):
@@ -942,6 +949,7 @@ class Handler(BaseHTTPRequestHandler):
         with DB_LOCK:
             cur = conn.execute("UPDATE grocery SET archived_at = ? WHERE checked = 1 AND archived_at IS NULL", (c.now(),))
             conn.commit()
+            chatclean.sweep_item_reactions(conn)   # 0.6.0
         bump()
         return self.send(200, {"ok": True, "archived": cur.rowcount})
 
@@ -982,7 +990,12 @@ class Handler(BaseHTTPRequestHandler):
                                 "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time, e.title LIMIT 1000",
                                 (end, start, "," + user["id"] + ",")).fetchall()
             names = self.names(conn)
-        return self.send(200, {"events": self.event_rows(rows, names), "from": start, "to": end, "today": today_et(), "rev": REV[0]}, refresh)
+            evs = self.event_rows(rows, names)
+            rx = self.item_reacts(conn, "event")
+            for e in evs:
+                if e["id"] in rx:
+                    e["rx"] = rx[e["id"]]
+        return self.send(200, {"events": evs, "from": start, "to": end, "today": today_et(), "rev": REV[0]}, refresh)
 
     def seen_event(self, conn, eid, user):
         """The event row if this person can see it; otherwise 404 (we don't even say it exists)."""
@@ -1057,9 +1070,10 @@ class Handler(BaseHTTPRequestHandler):
         conn = self.conn()
         with DB_LOCK:
             self.seen_event(conn, eid, user)
-            n = conn.execute("UPDATE events SET deleted_at = ?, updated = ? WHERE id = ? AND deleted_at IS NULL",
+            conn.execute("UPDATE events SET deleted_at = ?, updated = ? WHERE id = ? AND deleted_at IS NULL",
                              (c.now(), c.now(), eid)).rowcount
             conn.commit()
+            chatclean.sweep_item_reactions(conn)   # 0.6.0: its reactions are erased with it
         bump()
         return self.send(200, {"ok": True, "changed": n})
 
@@ -1102,7 +1116,12 @@ class Handler(BaseHTTPRequestHandler):
                 rows = conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NULL "
                                     "ORDER BY r.due_ts, r.title LIMIT 500", self.rem_args(user)).fetchall()
             names = self.names(conn)
-        return self.send(200, {"reminders": self.rem_rows(rows, names), "today": today_et(), "rev": REV[0]}, refresh)
+            rems_out = self.rem_rows(rows, names)
+            rx = self.item_reacts(conn, "reminder")
+            for x in rems_out:
+                if x["id"] in rx:
+                    x["rx"] = rx[x["id"]]
+        return self.send(200, {"reminders": rems_out, "today": today_et(), "rev": REV[0]}, refresh)
 
     def own_reminder(self, conn, rid, user):
         """The reminder if this person can see it (then they may edit, tick or delete it); otherwise 404."""
@@ -1234,8 +1253,88 @@ class Handler(BaseHTTPRequestHandler):
             self.own_reminder(conn, rid, user)
             conn.execute("UPDATE reminders SET deleted_at = ?, updated = ? WHERE id = ?", (c.now(), c.now(), rid))
             conn.commit()
+            chatclean.sweep_item_reactions(conn)   # 0.6.0
         bump()
         return self.send(200, {"ok": True})
+
+    # ---------------------------------------------------------------- 0.6.0: reactions on events, reminders and grocery items
+    # The same six emoji as chat. Same privacy rule as the lists: you can react to, and see reactions on, only items you
+    # can see (events and reminders follow "Who can see it"; groceries are for everyone signed in). The creator is told,
+    # following the same "Reactions to my messages" choice as chat, and only if the creator can still see the item.
+    ITEM_WORD = {"event": "event", "reminder": "reminder", "grocery": "grocery item"}
+
+    def item_reacts(self, conn, kind):
+        out = {}
+        if "item_reactions" not in chatclean.tables(conn):
+            return out
+        for iid, emo, uid in conn.execute("SELECT item_id, emoji, user_id FROM item_reactions WHERE kind = ? ORDER BY created LIMIT 20000",
+                                          (kind,)).fetchall():
+            out.setdefault(iid, {}).setdefault(emo, []).append(uid)
+        return out
+
+    def item_audience(self, conn, kind, iid):
+        if kind == "event":
+            v = conn.execute("SELECT visible_to FROM events WHERE id = ?", (iid,)).fetchone()
+            return notify.audience(conn, v[0] if v else None)
+        r = conn.execute("SELECT scope, created_by, visible_to FROM reminders WHERE id = ?", (iid,)).fetchone()
+        if r[2]:
+            return notify.audience(conn, r[2])
+        if r[0] == "personal":
+            return [r[1]]
+        return notify.active_ids(conn)
+
+    def reactable_item(self, conn, kind, iid, user):
+        """(creator, title, who can see it) if this person can see the item; otherwise 404 (we don't say it exists)."""
+        if not ID_RE.match(iid):
+            raise HttpError(404, "no-such-item")
+        if kind == "event":
+            row = self.seen_event(conn, iid, user)
+            if not row or row[0] is not None:
+                raise HttpError(404, "no-such-event")
+            title = conn.execute("SELECT title FROM events WHERE id = ?", (iid,)).fetchone()[0]
+            return row[2], title, self.item_audience(conn, "event", iid)
+        if kind == "reminder":
+            row = self.own_reminder(conn, iid, user)
+            title = conn.execute("SELECT title FROM reminders WHERE id = ?", (iid,)).fetchone()[0]
+            return row[1], title, self.item_audience(conn, "reminder", iid)
+        row = conn.execute("SELECT added_by, text FROM grocery WHERE id = ? AND archived_at IS NULL", (iid,)).fetchone()
+        if not row:
+            raise HttpError(404, "no-such-item")
+        return row[0], row[1], notify.active_ids(conn)
+
+    def item_react(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        kind, iid, emo = str(data.get("kind") or ""), str(data.get("id") or ""), str(data.get("emoji") or "")
+        on = data.get("on", True) is not False
+        if kind not in self.ITEM_WORD:
+            raise HttpError(400, "bad-kind")
+        if emo not in REACTIONS:
+            raise HttpError(400, "bad-reaction")
+        conn = self.conn()
+        tell = None
+        with DB_LOCK:
+            creator, title, audience = self.reactable_item(conn, kind, iid, user)
+            if on:
+                changed = conn.execute("INSERT OR IGNORE INTO item_reactions (kind, item_id, user_id, emoji, created) VALUES (?, ?, ?, ?, ?)",
+                                       (kind, iid, user["id"], emo, c.now())).rowcount == 1
+                conn.commit()
+                if changed and creator != user["id"] and creator in notify.active_ids(conn) and creator in audience \
+                        and notify.claim(conn, "ireact", kind + ":" + iid, user["id"] + ":" + emo):
+                    conn.commit()
+                    show_text = creator in notify.previews_on(conn) and title
+                    tell = (creator, {"t": "reaction", "title": {"event": "Calendar", "reminder": "Reminders", "grocery": "Groceries"}[kind],
+                                      "body": f"{user['name']} reacted {REACTIONS[emo]} to your {self.ITEM_WORD[kind]}"
+                                              + (f": \u201c{title[:80]}{'\u2026' if len(title) > 80 else ''}\u201d" if show_text else ""),
+                                      "url": "/#" + {"event": "calendar", "reminder": "reminders", "grocery": "grocery"}[kind],
+                                      "tag": "react-" + kind + "-" + iid})
+            else:
+                changed = chatclean.remove_item_reaction(conn, kind, iid, user["id"], emo)
+        if changed:
+            bump()
+        if tell:
+            notify.enqueue([tell[0]], "reaction", tell[1])
+        return self.send(200, {"ok": True, "on": on})
 
     # ---------------------------------------------------------------- private chats (0.4.0)
     # A private chat is a fixed group of people (2 or more, you included). Only its members can list it, read it,
@@ -1746,6 +1845,10 @@ class Handler(BaseHTTPRequestHandler):
             rems = self.rem_rows(conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NULL AND r.due_day <= ? "
                                               "ORDER BY r.due_ts LIMIT 10", self.rem_args(user) + (td,)).fetchall(), names)
             cp = self.chat_prefs(conn, user["id"])
+            rxr = self.item_reacts(conn, "reminder")
+            for x in rems:
+                if x["id"] in rxr:
+                    x["rx"] = rxr[x["id"]]
         open_items = [i for i in items if not i["checked"]]
         return self.send(200, {"greeting": f"{greet}, {user['name']}", "date_et": c.eastern_str(c.now()).rsplit(",", 1)[0],
                                "me": user, "members": [m for m in self.members(conn) if not m["disabled"]],
@@ -1820,6 +1923,7 @@ ROUTES = {
     ("POST", "/api/chat/delete"): Handler.chat_delete,
     ("POST", "/api/chat/expire"): Handler.chat_expire,
     ("POST", "/api/chat/react"): Handler.chat_react,
+    ("POST", "/api/react"): Handler.item_react,
     ("POST", "/api/chat/seen"): Handler.chat_seen,
     ("POST", "/api/me/prefs"): Handler.me_prefs,
     ("GET", "/api/gifs"): Handler.gifs_get,

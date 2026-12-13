@@ -1,7 +1,7 @@
 // server/push-server.mjs
 import { createServer } from "node:http";
-import { chmodSync, existsSync, lchownSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync as renameSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { join as join2 } from "node:path";
 
 // server/webpush.mjs
 import {
@@ -103,6 +103,565 @@ async function sendPush(subscription, payload, { jwk, subject, ttl = 3600, urgen
   } catch {
     return 0;
   }
+}
+
+// server/rumble-core.mjs
+var EMBED_ID = /^(?:u[0-9a-z]{1,16}\.)?v[0-9a-z]{3,16}$/i;
+var PAGE = /^\/v[0-9a-z]{3,16}(-[^/]*)?\.html$/i;
+var RUMBLE_OEMBED = "https://rumble.com/api/Media/oembed.json";
+function cleanRumblePage(value) {
+  if (typeof value !== "string" || value.length > 600) return "";
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "https:" || url.hostname !== "rumble.com" && url.hostname !== "www.rumble.com") return "";
+  if (url.username || url.password || url.port) return "";
+  if (!PAGE.test(url.pathname)) return "";
+  return "https://rumble.com" + url.pathname;
+}
+function embedIdFromOembed(json) {
+  if (!json || typeof json !== "object" || typeof json.html !== "string") return "";
+  const match = json.html.match(/src=\\?"https:\/\/rumble\.com\/embed\/([0-9a-z.]{4,40})\/?/i);
+  if (!match || !EMBED_ID.test(match[1])) return "";
+  return match[1];
+}
+async function resolveRumbleEmbed(pageUrl, { fetchImpl = fetch, base = RUMBLE_OEMBED, timeoutMs = 8e3 } = {}) {
+  const page = cleanRumblePage(pageUrl);
+  if (!page) return { ok: false, error: "not a Rumble video page" };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(base + "?url=" + encodeURIComponent(page), {
+      headers: { Accept: "application/json" },
+      redirect: "error",
+      signal: controller.signal
+    });
+    if (!response.ok) return { ok: false, error: "Rumble did not find that video" };
+    const text = await response.text();
+    if (text.length > 2e5) return { ok: false, error: "Rumble answered oddly" };
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      return { ok: false, error: "Rumble answered oddly" };
+    }
+    const id = embedIdFromOembed(json);
+    if (!id) return { ok: false, error: "Rumble did not give a player id" };
+    return { ok: true, id };
+  } catch {
+    return { ok: false, error: "Could not reach Rumble" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// server/search-core.mjs
+var UA = "JamBandBoyBand/1.3 (private home app)";
+var MAX_TEXT = 2e5;
+var YT_INSTANCES = [
+  { kind: "piped", base: "https://api.piped.private.coffee" },
+  { kind: "piped", base: "https://pipedapi.kavin.rocks" },
+  { kind: "invidious", base: "https://inv.nadeko.net" },
+  { kind: "invidious", base: "https://invidious.nerdvpn.de" }
+];
+function clip(value, n = 160) {
+  return typeof value === "string" ? value.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, n) : "";
+}
+function year(value) {
+  const m = String(value || "").match(/\b(19[4-9]\d|20[0-4]\d)\b/);
+  return m ? Number(m[1]) : null;
+}
+function day(value) {
+  const m = String(value || "").match(/\b(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : "";
+}
+async function getJson(fetchImpl, url, timeoutMs = 8e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(url, { headers: { Accept: "application/json", "User-Agent": UA }, redirect: "follow", signal: controller.signal });
+    if (!response.ok) throw new Error("status " + response.status);
+    const text = await response.text();
+    if (text.length > MAX_TEXT * 10) throw new Error("too big");
+    return JSON.parse(text);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function lucene(text) {
+  return String(text).replace(/[^\p{L}\p{N}' ]/gu, " ").replace(/\s+/g, " ").trim();
+}
+var SOURCES = [
+  {
+    id: "archive",
+    label: "Live Music Archive",
+    media: "audio",
+    async search(q, { fetchImpl, base = "https://archive.org" }) {
+      const parts = ["collection:etree", "mediatype:etree"];
+      const who = lucene(q.band || q.text);
+      if (who) parts.push(q.band ? "creator:(" + who + ")" : "(" + who + ")");
+      if (q.year) parts.push("year:" + Number(q.year));
+      const place = lucene(q.venue || q.city || "");
+      if (place) parts.push("(venue:(" + place + ") OR coverage:(" + place + "))");
+      const url = base + "/advancedsearch.php?q=" + encodeURIComponent(parts.join(" AND ")) + "&fl[]=identifier&fl[]=title&fl[]=date&fl[]=venue&fl[]=coverage&fl[]=creator&sort[]=downloads+desc&rows=30&output=json";
+      const json = await getJson(fetchImpl, url);
+      return (json?.response?.docs || []).filter((d) => /^[A-Za-z0-9._-]{3,100}$/.test(d.identifier || "")).map((d) => ({
+        title: clip(d.title),
+        artist: clip(Array.isArray(d.creator) ? d.creator[0] : d.creator, 80),
+        date: day(d.date),
+        year: year(d.date),
+        venue: clip(d.venue, 80),
+        city: clip(d.coverage, 80),
+        kind: "show",
+        media: "audio",
+        play: { type: "archive", id: d.identifier },
+        url: "https://archive.org/details/" + d.identifier
+      }));
+    }
+  },
+  {
+    id: "relisten",
+    label: "Relisten",
+    media: "audio",
+    async search(q, { fetchImpl, base = "https://api.relisten.net" }) {
+      const json = await getJson(fetchImpl, base + "/api/v2/search?q=" + encodeURIComponent(q.band || q.text));
+      const out = [];
+      for (const a of (json?.Artists || []).slice(0, 3)) {
+        if (!/^[a-z0-9-]{1,60}$/.test(a.slug || "")) continue;
+        out.push({ title: clip(a.name) + " on Relisten", artist: clip(a.name, 80), kind: "artist", media: "audio", url: "https://relisten.net/" + a.slug });
+      }
+      for (const s of (json?.Songs || []).slice(0, 10)) {
+        const slug = s.slim_artist?.slug;
+        if (!/^[a-z0-9-]{1,60}$/.test(slug || "")) continue;
+        out.push({ title: clip(s.name), artist: clip(s.slim_artist?.name, 80), kind: "song", media: "audio", url: "https://relisten.net/" + slug });
+      }
+      return out;
+    }
+  },
+  {
+    id: "phishin",
+    label: "Phish.in",
+    media: "audio",
+    match: (q) => /\bphish\b/i.test(q.band || q.text),
+    async search(q, { fetchImpl, base = "https://phish.in" }) {
+      const params = q.year ? "year=" + Number(q.year) + "&per_page=30" : "per_page=20";
+      const json = await getJson(fetchImpl, base + "/api/v2/shows?" + params);
+      return (json?.shows || []).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.date || "")).map((s) => ({
+        title: "Phish " + s.date + (s.venue_name ? " " + clip(s.venue_name, 80) : ""),
+        artist: "Phish",
+        date: s.date,
+        year: year(s.date),
+        venue: clip(s.venue_name || s.venue?.name, 80),
+        city: clip(s.venue?.location, 80),
+        kind: "show",
+        media: "audio",
+        url: "https://phish.in/" + s.date
+      }));
+    }
+  },
+  {
+    id: "youtube",
+    label: "YouTube",
+    media: "video",
+    async search(q, { fetchImpl, instances = YT_INSTANCES }) {
+      let lastError = null;
+      for (const inst of instances) {
+        try {
+          if (inst.kind === "piped") {
+            const json = await getJson(fetchImpl, inst.base + "/search?q=" + encodeURIComponent(q.text) + "&filter=videos", 6e3);
+            const items = (json?.items || []).map((it) => ({ id: String(it.url || "").match(/[?&]v=([A-Za-z0-9_-]{11})/)?.[1], title: it.title, by: it.uploaderName, secs: it.duration, when: it.uploaded }));
+            if (items.length) return items.filter((x) => x.id).slice(0, 25).map(ytRow);
+          } else {
+            const json = await getJson(fetchImpl, inst.base + "/api/v1/search?q=" + encodeURIComponent(q.text) + "&type=video", 6e3);
+            if (Array.isArray(json) && json.length) {
+              return json.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x.videoId || "")).slice(0, 25).map((x) => ytRow({ id: x.videoId, title: x.title, by: x.author, secs: x.lengthSeconds }));
+            }
+          }
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      throw lastError || new Error("no YouTube helper answered");
+    }
+  },
+  {
+    id: "dailymotion",
+    label: "Dailymotion",
+    media: "video",
+    async search(q, { fetchImpl, base = "https://api.dailymotion.com" }) {
+      const json = await getJson(fetchImpl, base + "/videos?search=" + encodeURIComponent(q.text) + "&fields=id,title,duration,owner.screenname,created_time&limit=15");
+      return (json?.list || []).filter((v) => /^[a-z0-9]{5,12}$/i.test(v.id || "")).map((v) => ({
+        title: clip(v.title),
+        artist: clip(v["owner.screenname"], 80),
+        year: year(v.title),
+        seconds: Number(v.duration) || 0,
+        kind: Number(v.duration) > 1800 ? "show" : "song",
+        media: "video",
+        url: "https://www.dailymotion.com/video/" + v.id
+      }));
+    }
+  },
+  {
+    id: "peertube",
+    label: "PeerTube",
+    media: "video",
+    async search(q, { fetchImpl, base = "https://sepiasearch.org" }) {
+      const json = await getJson(fetchImpl, base + "/api/v1/search/videos?search=" + encodeURIComponent(q.text) + "&count=10");
+      return (json?.data || []).filter((v) => typeof v.url === "string" && v.url.startsWith("https://")).map((v) => ({
+        title: clip(v.name),
+        artist: clip(v.channel?.displayName || v.account?.displayName, 80),
+        year: year(v.name),
+        seconds: Number(v.duration) || 0,
+        kind: Number(v.duration) > 1800 ? "show" : "song",
+        media: "video",
+        url: v.url.slice(0, 500)
+      }));
+    }
+  },
+  {
+    id: "itunes",
+    label: "Apple Music",
+    media: "audio",
+    async search(q, { fetchImpl, base = "https://itunes.apple.com" }) {
+      const json = await getJson(fetchImpl, base + "/search?term=" + encodeURIComponent(q.text) + "&media=music&entity=song&limit=10");
+      return (json?.results || []).filter((t) => typeof t.trackViewUrl === "string" && t.trackViewUrl.startsWith("https://music.apple.com/")).map((t) => ({
+        title: clip(t.trackName),
+        artist: clip(t.artistName, 80),
+        year: year(t.releaseDate),
+        seconds: Math.round((t.trackTimeMillis || 0) / 1e3),
+        kind: "song",
+        media: "audio",
+        url: t.trackViewUrl.slice(0, 500),
+        album: clip(t.collectionName, 80)
+      }));
+    }
+  },
+  {
+    id: "deezer",
+    label: "Deezer",
+    media: "audio",
+    async search(q, { fetchImpl, base = "https://api.deezer.com" }) {
+      const json = await getJson(fetchImpl, base + "/search?q=" + encodeURIComponent(q.text) + "&limit=10");
+      return (json?.data || []).filter((t) => Number.isInteger(t.id)).map((t) => ({
+        title: clip(t.title),
+        artist: clip(t.artist?.name, 80),
+        seconds: Number(t.duration) || 0,
+        kind: "song",
+        media: "audio",
+        url: "https://www.deezer.com/track/" + t.id,
+        album: clip(t.album?.title, 80)
+      }));
+    }
+  }
+];
+var LINK_SOURCES = [
+  { id: "youtube-link", label: "YouTube", url: (t) => "https://www.youtube.com/results?search_query=" + encodeURIComponent(t) },
+  { id: "nugs", label: "nugs", url: (t) => "https://play.nugs.net/search/" + encodeURIComponent(t) },
+  { id: "spotify", label: "Spotify", url: (t) => "https://open.spotify.com/search/" + encodeURIComponent(t) },
+  { id: "applemusic", label: "Apple Music", url: (t) => "https://music.apple.com/us/search?term=" + encodeURIComponent(t) },
+  { id: "amazon", label: "Amazon Music", url: (t) => "https://music.amazon.com/search/" + encodeURIComponent(t) },
+  { id: "bandcamp", label: "Bandcamp", url: (t) => "https://bandcamp.com/search?q=" + encodeURIComponent(t) },
+  { id: "soundcloud", label: "SoundCloud", url: (t) => "https://soundcloud.com/search?q=" + encodeURIComponent(t) },
+  { id: "rumble", label: "Rumble", url: (t) => "https://rumble.com/search/video?q=" + encodeURIComponent(t) },
+  { id: "vimeo", label: "Vimeo", url: (t) => "https://vimeo.com/search?q=" + encodeURIComponent(t) },
+  { id: "archive-link", label: "Internet Archive", url: (t) => "https://archive.org/search?query=" + encodeURIComponent(t) },
+  { id: "relisten-link", label: "Relisten", url: () => "https://relisten.net/" },
+  { id: "setlistfm", label: "setlist.fm", url: (t) => "https://www.setlist.fm/search?query=" + encodeURIComponent(t) }
+];
+function ytRow(x) {
+  return {
+    title: clip(x.title),
+    artist: clip(x.by, 80),
+    year: year(x.title),
+    seconds: Number(x.secs) || 0,
+    kind: Number(x.secs) > 1800 ? "show" : "song",
+    media: "video",
+    play: { type: "youtube", id: x.id },
+    url: "https://www.youtube.com/watch?v=" + x.id
+  };
+}
+function cleanQuery(input) {
+  if (!input || typeof input !== "object") return null;
+  const text = clip(input.text, 200);
+  const band = clip(input.band, 100);
+  if (!text && !band) return null;
+  const y = Number(input.year);
+  return {
+    text: text || band,
+    band,
+    song: clip(input.song, 100),
+    year: Number.isInteger(y) && y > 1900 && y < 2100 ? y : null,
+    city: clip(input.city, 80),
+    venue: clip(input.venue, 80),
+    sources: Array.isArray(input.sources) ? input.sources.filter((s) => typeof s === "string").slice(0, 20) : null
+  };
+}
+function buildFacets(results) {
+  const count = (key) => {
+    const m = /* @__PURE__ */ new Map();
+    for (const r of results) if (r[key]) m.set(r[key], (m.get(r[key]) || 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([value, n]) => ({ value, n }));
+  };
+  return {
+    kind: count("kind"),
+    media: count("media"),
+    year: count("year"),
+    city: count("city"),
+    venue: count("venue"),
+    source: count("source")
+  };
+}
+async function runSearch(input, { fetchImpl = fetch, bases = {}, instances = YT_INSTANCES } = {}) {
+  const q = cleanQuery(input);
+  if (!q) return { ok: false, error: "type a band or a song" };
+  const chosen = SOURCES.filter((s) => (!q.sources || q.sources.includes(s.id)) && (!s.match || s.match(q)));
+  const settled = await Promise.allSettled(chosen.map((s) => s.search(q, { fetchImpl, base: bases[s.id], instances: bases.youtube ? [{ kind: "piped", base: bases.youtube }] : instances })));
+  const results = [];
+  const status = {};
+  settled.forEach((r, i2) => {
+    const s = chosen[i2];
+    if (r.status === "fulfilled") {
+      status[s.id] = { ok: true, n: r.value.length, label: s.label };
+      for (const row of r.value.slice(0, 30)) results.push({ ...row, source: s.label, sourceId: s.id });
+    } else status[s.id] = { ok: false, n: 0, label: s.label };
+  });
+  const links = LINK_SOURCES.map((s) => ({ id: s.id, label: s.label, url: s.url(q.text) }));
+  return { ok: true, query: q, results, facets: buildFacets(results), status, links };
+}
+async function archiveFiles(identifier, { fetchImpl = fetch, base = "https://archive.org" } = {}) {
+  if (!/^[A-Za-z0-9._-]{3,100}$/.test(identifier || "")) return { ok: false, error: "not an archive show" };
+  const json = await getJson(fetchImpl, base + "/metadata/" + encodeURIComponent(identifier) + "/files", 1e4);
+  const files = (json?.result || json?.files || []).filter((f) => /\.mp3$/i.test(f.name || "") && /^[^/\\]{1,200}$/.test(f.name) && !/\.\./.test(f.name)).map((f) => ({ name: f.name, title: clip(f.title || f.name, 120), track: Number(f.track) || 0, seconds: Number(f.length) || 0 })).sort((a, b) => a.track - b.track || a.name.localeCompare(b.name));
+  return { ok: true, files: files.slice(0, 80) };
+}
+
+// server/media-core.mjs
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+var MAX_UPLOAD = 10 * 1024 * 1024 * 1024;
+var MAX_AGE_MS = 24 * 60 * 60 * 1e3;
+var SWEEP_EVERY_MS = 30 * 60 * 1e3;
+var MAX_TOTAL = 20 * 1024 * 1024 * 1024;
+var MAX_FILES = 100;
+var KEEP_FREE = 1024 * 1024 * 1024;
+var TYPES = {
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+  "video/x-m4v": "m4v",
+  "video/webm": "webm",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/aac": "aac",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav"
+};
+var EXT_TYPE = { mp4: "video/mp4", mov: "video/quicktime", m4v: "video/x-m4v", webm: "video/webm", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", wav: "audio/wav" };
+var UPLOAD_ID = /^[0-9a-f]{32}$/;
+function guessType(name, type) {
+  if (TYPES[type]) return type;
+  const ext = String(name || "").toLowerCase().match(/\.([a-z0-9]{2,5})$/)?.[1];
+  return ext && EXT_TYPE[ext] ? EXT_TYPE[ext] : "";
+}
+function createMediaStore(dataDir, { now = () => Date.now(), freeBytes, maxAgeMs = MAX_AGE_MS } = {}) {
+  const dir = join(dataDir, "uploads");
+  const indexFile = join(dir, "index.json");
+  const tickets = /* @__PURE__ */ new Map();
+  let index = {};
+  try {
+    index = JSON.parse(readFileSync(indexFile, "utf8")) || {};
+  } catch {
+    index = {};
+  }
+  const save = () => {
+    mkdirSync(dir, { recursive: true, mode: 448 });
+    writeFileSync(indexFile + ".tmp", JSON.stringify(index), { mode: 384 });
+    renameSync(indexFile + ".tmp", indexFile);
+  };
+  const free = () => {
+    if (freeBytes) return freeBytes();
+    try {
+      mkdirSync(dir, { recursive: true, mode: 448 });
+      const s = statfsSync(dir);
+      return s.bavail * s.bsize;
+    } catch {
+      return Infinity;
+    }
+  };
+  const total = () => Object.values(index).reduce((sum, item) => sum + item.size, 0);
+  const fileOf = (id) => join(dir, id + "." + index[id].ext);
+  return {
+    ticket(owner, input) {
+      const size = Number(input?.size);
+      const type = guessType(input?.name, input?.type);
+      if (!type) return { ok: false, error: "That kind of file can\u2019t be shared. Use a video (.mov, .mp4) or audio (.mp3, .m4a, .wav)." };
+      if (!Number.isInteger(size) || size <= 0) return { ok: false, error: "That file looks empty." };
+      if (size > MAX_UPLOAD) return { ok: false, error: "That file is bigger than 10 GB. Trim it in the Photos app (Edit) and try again." };
+      if (Object.keys(index).length >= MAX_FILES) return { ok: false, error: "There are already 100 shared files. Remove some first." };
+      if (total() + size > MAX_TOTAL) return { ok: false, error: "Temporary shared videos are using the 20 GB limit. End a watch (or remove one) first." };
+      if (free() < size + KEEP_FREE) return { ok: false, error: "The Umbrel is almost out of space." };
+      const id = randomBytes2(16).toString("hex");
+      const ticket = randomBytes2(16).toString("hex");
+      tickets.set(ticket, { id, owner, size, type, name: String(input?.name || "video").replace(/[^\p{L}\p{N} ._()-]/gu, "").slice(0, 80) || "video", until: now() + 10 * 60 * 1e3 });
+      for (const [key, t] of tickets) if (t.until < now()) tickets.delete(key);
+      return { ok: true, ticket, id };
+    },
+    /** Stream the request body to disk. Resolves { ok, id } or { ok:false, status, error }. */
+    async receive(ticketId, req) {
+      const t = tickets.get(ticketId);
+      tickets.delete(ticketId);
+      if (!t || t.until < now()) return { ok: false, status: 403, error: "upload ticket expired, try again" };
+      const declared = Number(req.headers["content-length"]);
+      if (Number.isFinite(declared) && declared !== t.size) return { ok: false, status: 400, error: "size does not match" };
+      mkdirSync(dir, { recursive: true, mode: 448 });
+      const ext = TYPES[t.type];
+      const part = join(dir, t.id + ".part");
+      const out = createWriteStream(part, { mode: 384 });
+      let got = 0;
+      let tooBig = false;
+      try {
+        for await (const chunk of req) {
+          got += chunk.length;
+          if (got > t.size) {
+            tooBig = true;
+            break;
+          }
+          if (!out.write(chunk)) await new Promise((done) => out.once("drain", done));
+        }
+      } catch {
+      }
+      await new Promise((done) => out.end(done));
+      if (tooBig || got !== t.size) {
+        try {
+          unlinkSync(part);
+        } catch {
+        }
+        return { ok: false, status: 400, error: tooBig ? "file bigger than announced" : "upload did not finish" };
+      }
+      renameSync(part, join(dir, t.id + "." + ext));
+      index[t.id] = { owner: t.owner, name: t.name, type: t.type, ext, size: t.size, at: now() };
+      save();
+      return { ok: true, id: t.id };
+    },
+    list(owner) {
+      return Object.entries(index).filter(([, v]) => v.owner === owner).map(([id, v]) => ({ id, name: v.name, size: v.size, type: v.type, at: v.at, expiresAt: v.at + maxAgeMs }));
+    },
+    /** Remove every file of this owner except keepId (used when a new watch replaces the old one). */
+    removeAllFor(owner, keepId = "") {
+      let removed = 0;
+      for (const [id, v] of Object.entries(index)) {
+        if (v.owner !== owner || id === keepId) continue;
+        try {
+          unlinkSync(fileOf(id));
+        } catch {
+        }
+        delete index[id];
+        removed += 1;
+      }
+      if (removed) save();
+      return { ok: true, removed };
+    },
+    /**
+     * Safety sweep. Removes uploads older than maxAgeMs, files in the folder that the index
+     * does not know about (half uploads, leftovers) once they are older than maxAgeMs, and
+     * nothing else. Only names this app creates are ever touched, and never a link or folder.
+     */
+    sweep() {
+      let removed = 0;
+      const cutoff = now() - maxAgeMs;
+      for (const [id, v] of Object.entries(index)) {
+        if (v.at > cutoff) continue;
+        try {
+          unlinkSync(fileOf(id));
+        } catch {
+        }
+        delete index[id];
+        removed += 1;
+      }
+      let names = [];
+      try {
+        names = readdirSync(dir);
+      } catch {
+        names = [];
+      }
+      const ours = /^([0-9a-f]{32})\.(part|mp4|mov|m4v|webm|mp3|m4a|aac|wav)$/;
+      for (const name of names) {
+        const m = ours.exec(name);
+        if (!m) continue;
+        if (index[m[1]] && name !== m[1] + ".part") continue;
+        try {
+          const info = lstatSync(join(dir, name));
+          if (!info.isFile() || info.mtimeMs > cutoff) continue;
+          unlinkSync(join(dir, name));
+          removed += 1;
+        } catch {
+        }
+      }
+      if (removed) save();
+      return { ok: true, removed };
+    },
+    remove(owner, id) {
+      if (!UPLOAD_ID.test(id || "") || !index[id]) return { ok: false, status: 404, error: "not found" };
+      if (index[id].owner !== owner) return { ok: false, status: 403, error: "only the person who shared it can remove it" };
+      try {
+        unlinkSync(fileOf(id));
+      } catch {
+      }
+      delete index[id];
+      save();
+      return { ok: true };
+    },
+    info(id) {
+      if (!UPLOAD_ID.test(id || "") || !index[id]) return null;
+      return { ...index[id], id };
+    },
+    /** Serve with HTTP Range support (Safari needs it for video). */
+    serve(id, req, res) {
+      const item = this.info(id);
+      let size = 0;
+      try {
+        size = item ? statSync(fileOf(id)).size : 0;
+      } catch {
+        size = 0;
+      }
+      if (!item || !size) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("not found");
+        return;
+      }
+      const headers = { "Content-Type": item.type, "Accept-Ranges": "bytes", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline" };
+      const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+      if (range && (range[1] || range[2])) {
+        let start = range[1] ? Number(range[1]) : size - Number(range[2]);
+        let end = range[1] && range[2] ? Number(range[2]) : size - 1;
+        if (start < 0) start = 0;
+        if (end >= size) end = size - 1;
+        if (start > end || start >= size) {
+          res.writeHead(416, { "Content-Range": "bytes */" + size });
+          res.end();
+          return;
+        }
+        res.writeHead(206, { ...headers, "Content-Range": "bytes " + start + "-" + end + "/" + size, "Content-Length": end - start + 1 });
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+        createReadStream(fileOf(id), { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, { ...headers, "Content-Length": size });
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      createReadStream(fileOf(id)).pipe(res);
+    }
+  };
 }
 
 // server/push-core.mjs
@@ -225,7 +784,7 @@ function createHasher(hashCons, info = {}) {
   Object.assign(hashC, info);
   return Object.freeze(hashC);
 }
-function randomBytes2(bytesLength = 32) {
+function randomBytes3(bytesLength = 32) {
   const cr = typeof globalThis === "object" ? globalThis.crypto : null;
   if (typeof cr?.getRandomValues !== "function")
     throw new Error("crypto.getRandomValues must be defined");
@@ -1756,7 +2315,7 @@ function challenge(...args) {
 function schnorrGetPublicKey(secretKey) {
   return schnorrGetExtPubKey(secretKey).bytes;
 }
-function schnorrSign(message, secretKey, auxRand = randomBytes2(32)) {
+function schnorrSign(message, secretKey, auxRand = randomBytes3(32)) {
   const { Fn } = Pointk1;
   const m = abytes(message, void 0, "message");
   const { bytes: px, scalar: d } = schnorrGetExtPubKey(secretKey);
@@ -1798,7 +2357,7 @@ function schnorrVerify(signature, message, publicKey) {
 var schnorr = /* @__PURE__ */ (() => {
   const size = 32;
   const seedLength = 48;
-  const randomSecretKey = (seed = randomBytes2(seedLength)) => {
+  const randomSecretKey = (seed = randomBytes3(seedLength)) => {
     return mapHashToField(seed, secp256k1_CURVE.n);
   };
   return {
@@ -1920,7 +2479,7 @@ var MAX_SKEW_SECONDS = 120;
 var MAX_SUBS_PER_KEY = 5;
 var MAX_KEYS = 20;
 var PRESENCE_MS = 3e4;
-var TYPES = /* @__PURE__ */ new Set(["message", "video", "call"]);
+var TYPES2 = /* @__PURE__ */ new Set(["message", "video", "call"]);
 var THROTTLE_MS = { message: 3e3, video: 1e4, call: 1e4 };
 function sha256Hex(text) {
   return createHash("sha256").update(text).digest("hex");
@@ -2015,7 +2574,7 @@ function createGate() {
     },
     /** Decide whether a notify request should wake the phone. */
     plan(state, { from, to, type }, now = Date.now()) {
-      if (!TYPES.has(type)) return { send: false, reason: "unknown type" };
+      if (!TYPES2.has(type)) return { send: false, reason: "unknown type" };
       if (!HEX64.test(to || "") || to === from) return { send: false, reason: "bad recipient" };
       const targets = (state.subs[to] || []).filter((item) => item.allow.includes(from));
       if (!targets.length) return { send: false, reason: "not subscribed" };
@@ -2039,20 +2598,37 @@ function startPushServer({
   subject = process.env.EYES_PUSH_SUBJECT || "https://github.com/yourdadyourmom8013/Party-App",
   testHosts = (process.env.EYES_PUSH_TEST_HOSTS || "").split(",").map((item) => item.trim()).filter(Boolean),
   fetchImpl = fetch,
+  rumbleOembed = process.env.EYES_PUSH_TEST_RUMBLE_OEMBED || RUMBLE_OEMBED,
+  searchBase = process.env.EYES_PUSH_TEST_SEARCH_BASE || "",
+  mediaOptions = {},
   log = (line) => console.log(`[eyes-push] ${line}`)
 } = {}) {
   let writable = true;
-  const keyFile = join(dataDir, "vapid.json");
+  const searchBases = {};
+  if (searchBase) for (const source of SOURCES) searchBases[source.id] = searchBase + "/" + source.id;
+  const media = createMediaStore(dataDir, mediaOptions);
+  const runSweep = () => {
+    try {
+      const r = media.sweep();
+      if (r.removed) log("removed " + r.removed + " old shared file(s)");
+    } catch {
+    }
+  };
+  runSweep();
+  const sweepTimer = setInterval(runSweep, mediaOptions.sweepEveryMs || SWEEP_EVERY_MS);
+  sweepTimer.unref?.();
+  const searchSent = /* @__PURE__ */ new Map();
+  const keyFile = join2(dataDir, "vapid.json");
   let subsLocked = false;
-  const subsFile = join(dataDir, "subscriptions.json");
+  const subsFile = join2(dataDir, "subscriptions.json");
   function save(file, value) {
     if (file === subsFile && subsLocked) return false;
     try {
-      mkdirSync(dataDir, { recursive: true });
+      mkdirSync2(dataDir, { recursive: true });
       const temp = `${file}.tmp`;
-      writeFileSync(temp, JSON.stringify(value), { mode: 384 });
+      writeFileSync2(temp, JSON.stringify(value), { mode: 384 });
       chmodSync(temp, 384);
-      renameSync(temp, file);
+      renameSync2(temp, file);
       writable = true;
       return true;
     } catch {
@@ -2064,7 +2640,7 @@ function startPushServer({
   function load(file) {
     let text;
     try {
-      text = readFileSync(file, "utf8");
+      text = readFileSync2(file, "utf8");
     } catch (error) {
       if (error.code === "ENOENT") return { missing: true };
       return { unreadable: true };
@@ -2158,6 +2734,17 @@ function startPushServer({
   const server = createServer(async (req, res) => {
     const path = new URL(req.url || "/", "http://local").pathname;
     try {
+      const mediaMatch = /^\/push\/media\/([0-9a-f]{32})$/.exec(path);
+      if ((req.method === "GET" || req.method === "HEAD") && mediaMatch) {
+        media.serve(mediaMatch[1], req, res);
+        return;
+      }
+      const uploadMatch = /^\/push\/upload\/([0-9a-f]{32})$/.exec(path);
+      if (req.method === "PUT" && uploadMatch) {
+        const result = await media.receive(uploadMatch[1], req);
+        reply(res, result.ok ? 200 : result.status, result.ok ? { ok: true, id: result.id } : { error: result.error });
+        return;
+      }
       if (req.method === "GET" && path === "/push/key") {
         reply(res, 200, { publicKey });
         return;
@@ -2170,7 +2757,7 @@ function startPushServer({
         reply(res, 404, { error: "not found" });
         return;
       }
-      if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status"].includes(path)) {
+      if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear"].includes(path)) {
         reply(res, 404, { error: "not found" });
         return;
       }
@@ -2195,7 +2782,7 @@ function startPushServer({
       if (path === "/push/subscribe") {
         const subscription = cleanSubscription(input.subscription, testHosts);
         if (!subscription) {
-          reply(res, 400, { error: "that notification address is not one Eyes uses" });
+          reply(res, 400, { error: "that notification address is not one Jam Band Boy Band uses" });
           return;
         }
         const result = addSubscription(state, me, subscription, input.allow, Date.now());
@@ -2211,6 +2798,50 @@ function startPushServer({
         const removed = removeSubscription(state, me, typeof input.endpoint === "string" ? input.endpoint : "");
         save(subsFile, state);
         reply(res, 200, { ok: true, removed });
+        return;
+      }
+      if (path === "/push/rumble-id") {
+        const result = await resolveRumbleEmbed(typeof input.url === "string" ? input.url : "", { fetchImpl, base: rumbleOembed });
+        reply(res, result.ok ? 200 : 400, result.ok ? { id: result.id } : { error: result.error });
+        return;
+      }
+      if (path === "/push/search") {
+        const now = Date.now();
+        if (now - (searchSent.get(me) || 0) < 1e3) {
+          reply(res, 429, { error: "one search at a time" });
+          return;
+        }
+        searchSent.set(me, now);
+        const result = await runSearch(input, { fetchImpl, bases: searchBases });
+        reply(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (path === "/push/archive-files") {
+        try {
+          const result = await archiveFiles(typeof input.id === "string" ? input.id : "", { fetchImpl, base: searchBases.archive });
+          reply(res, result.ok ? 200 : 400, result);
+        } catch {
+          reply(res, 502, { error: "Could not reach the Live Music Archive" });
+        }
+        return;
+      }
+      if (path === "/push/upload-ticket") {
+        const result = media.ticket(me, input);
+        reply(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (path === "/push/uploads") {
+        reply(res, 200, { ok: true, uploads: media.list(me) });
+        return;
+      }
+      if (path === "/push/upload-delete") {
+        const result = media.remove(me, typeof input.id === "string" ? input.id : "");
+        reply(res, result.ok ? 200 : result.status, result.ok ? { ok: true } : { error: result.error });
+        return;
+      }
+      if (path === "/push/upload-clear") {
+        const keep = typeof input.keep === "string" && /^[0-9a-f]{32}$/.test(input.keep) ? input.keep : "";
+        reply(res, 200, media.removeAllFor(me, keep));
         return;
       }
       if (path === "/push/presence") {
@@ -2266,7 +2897,7 @@ function startPushServer({
       }
     }
   });
-  server.requestTimeout = 15e3;
+  server.requestTimeout = 0;
   server.headersTimeout = 1e4;
   return new Promise((resolve) => {
     server.listen(port, host, () => {
@@ -2295,7 +2926,7 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
   };
   const owned = (path) => {
     try {
-      const info = lstatSync(path);
+      const info = lstatSync2(path);
       return { uid: info.uid, gid: info.gid, link: info.isSymbolicLink() };
     } catch {
       return null;
@@ -2307,8 +2938,8 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
   if (isRoot) {
     [uid, gid] = runAs.split(":").map(Number);
     if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid === 0) throw new Error("EYES_PUSH_RUN_AS must be a non-root uid:gid");
-    attempt("create the data folder", () => mkdirSync(dataDir, { recursive: true }));
-    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join(dataDir, name))]) {
+    attempt("create the data folder", () => mkdirSync2(dataDir, { recursive: true }));
+    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join2(dataDir, name))]) {
       const info = owned(path);
       if (!info || info.link) continue;
       if (info.uid !== uid || info.gid !== gid) attempt(`give ${path === dataDir ? "the data folder" : "a data file"} to uid ${uid}`, () => lchownSync(path, uid, gid));
@@ -2319,7 +2950,7 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
     if (process.getuid() === 0) warn("still running as root");
   }
   const me = typeof process.getuid === "function" ? process.getuid() : null;
-  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join(dataDir, name), 384])]) {
+  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join2(dataDir, name), 384])]) {
     const info = owned(path);
     if (!info || info.link) continue;
     if (me !== null && info.uid !== me) {

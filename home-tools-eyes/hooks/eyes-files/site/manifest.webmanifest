@@ -1,7 +1,7 @@
 {
-  "name": "You Are the Eyes of the World",
-  "short_name": "Eyes",
-  "description": "A private chat for two people, with a YouTube watch party.",
+  "name": "Jam Band Boy Band",
+  "short_name": "Boy Band",
+  "description": "A private chat for two people, with a YouTube and Rumble watch party.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -3,11 +3,11 @@ id: home-tools-eyes
 storage:
   dataRoot: data
 category: social
-name: Eyes
-version: "1.1.9"
-tagline: A private two-person chat with a YouTube watch party
+name: Jam Band Boy Band
+version: "1.4.0"
+tagline: A private chat with a watch party, band finder, shared videos and scenes
 description: >-
-  You Are the Eyes of the World ("Eyes") is a private chat for two people with a YouTube video you can watch at the
+  Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a YouTube video you can watch at the
   same time. Messages are sealed on each phone before they leave. This app only hands out the pages and keeps a small
   private relay of its own, plus a small notification helper that asks Apple to wake a phone ("new message from
   ..."). It never sees keys or readable messages.
@@ -27,8 +27,9 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  While Eyes is open on a phone, that phone no longer gets notifications; the "Notify me even while Eyes is open"
-  switch is gone. Notifications work as before when Eyes is closed or in the background. The test button still
-  shows a notification while Eyes is open. Includes everything from 1.1.5.
+  Shared phone videos are now temporary: they are removed from your Umbrel when you tap End watch,
+  when you start something else, and in any case after 24 hours. The limit per video is now 10 GB.
+  New "What we watched" list: the title, who shared it, the date and time, the site and the link
+  (text only, kept on each phone). Includes Find, scenes, Together mode and TV mode from 1.3.0.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App

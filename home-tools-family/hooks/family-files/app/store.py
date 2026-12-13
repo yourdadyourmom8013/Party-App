@@ -123,6 +123,15 @@ CREATE INDEX IF NOT EXISTS read_receipts_chat ON read_receipts (chat_id, msg_id)
 CREATE TABLE IF NOT EXISTS gifs (
   id TEXT PRIMARY KEY, image_id TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT '', added_by TEXT NOT NULL, created REAL NOT NULL)
 """,
+    # 0.6.0: the same emoji reactions on calendar events, reminders and grocery items. ADD-ONLY: one new table.
+    # It holds ids only (kind, item id, person, emoji). The 0.5.0 code ignores it (tested with the 0.6.1 rollback).
+    # Whether a person may react or see reactions is decided from the item itself every time (per-item visibility).
+    6: """
+CREATE TABLE IF NOT EXISTS item_reactions (
+  kind TEXT NOT NULL, item_id TEXT NOT NULL, user_id TEXT NOT NULL, emoji TEXT NOT NULL, created REAL NOT NULL,
+  PRIMARY KEY (kind, item_id, user_id, emoji));
+CREATE INDEX IF NOT EXISTS item_reactions_item ON item_reactions (kind, item_id)
+""",
 }
 LATEST = max(MIGRATIONS)
 

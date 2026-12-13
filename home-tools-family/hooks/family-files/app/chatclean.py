@@ -155,12 +155,53 @@ def erase_collection_gif(conn, gif_id):
     return True
 
 
+def remove_item_reaction(conn, kind, item_id, user_id, emoji):
+    """0.6.0: take back one of your own reactions on an event, reminder or grocery item. The caller holds the database
+    lock and has checked that the person may see the item. Returns True if there was one."""
+    if "item_reactions" not in tables(conn):
+        return False
+    conn.execute("PRAGMA secure_delete = ON")
+    n = conn.execute("DELETE FROM item_reactions WHERE kind = ? AND item_id = ? AND user_id = ? AND emoji = ?",
+                     (kind, item_id, user_id, emoji)).rowcount
+    conn.commit()
+    return n > 0
+
+
+def sweep_item_reactions(conn):
+    """0.6.0: reactions on an event or reminder that was deleted, or a grocery item that was cleared (or that no longer
+    exists), are erased for real, together with their 'already told' records. The item rows themselves are left as the
+    app has always kept them. Returns how many reaction rows were erased."""
+    have = tables(conn)
+    if "item_reactions" not in have:
+        return 0
+    conds = []
+    if "events" in have:
+        conds.append("(kind = 'event' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.id = item_id AND e.deleted_at IS NULL))")
+    if "reminders" in have:
+        conds.append("(kind = 'reminder' AND NOT EXISTS (SELECT 1 FROM reminders r WHERE r.id = item_id AND r.deleted_at IS NULL))")
+    if "grocery" in have:
+        conds.append("(kind = 'grocery' AND NOT EXISTS (SELECT 1 FROM grocery g WHERE g.id = item_id AND g.archived_at IS NULL))")
+    if not conds:
+        return 0
+    where = " OR ".join(conds)
+    conn.execute("PRAGMA secure_delete = ON")
+    if "sent_alerts" in have:
+        conn.execute("DELETE FROM sent_alerts WHERE kind = 'ireact' AND item_id IN "
+                     "(SELECT kind || ':' || item_id FROM item_reactions WHERE " + where + ")")
+    n = conn.execute("DELETE FROM item_reactions WHERE " + where).rowcount
+    conn.commit()
+    if n:
+        checkpoint(conn)
+    return n
+
+
 def sweep(conn, lock):
     """Periodic job: delete messages older than each chat's disappearing-messages setting; forget old ids.
     Returns how many messages were deleted."""
     total = 0
     with lock:
         have = tables(conn)
+        sweep_item_reactions(conn)   # 0.6.0: reactions on deleted events/reminders and cleared groceries
         if "chat_settings" not in have:
             return 0
         now = time.time()
