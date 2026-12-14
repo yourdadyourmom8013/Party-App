@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.5.0"
+version: "0.6.0"
 tagline: Private family chat, calendar, reminders and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,13 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.6.0: the same emoji reactions as chat (👍 ❤️ 😂 😮 😢 🙏) on calendar events, reminders and grocery items.
+  Press and hold an item (or right-click it) and pick an emoji; tap the same emoji again to take it back; tap a
+  reaction to see who reacted. Only people who can see an event or reminder can react to it or see its reactions.
+  The person who made the item is told, following the same "Reactions to my messages" choice on Me. Reactions on a
+  deleted event or reminder, or a cleared grocery item, are erased with it. A checked copy of the database is saved
+  before the update; nothing is removed by the update itself.
+
   0.5.0: chat reactions (press and hold any message, or tap its three dots, and pick 👍 ❤️ 😂 😮 😢 🙏; tap a
   reaction to see who; the author is told unless they turn it off under Me). GIFs: send a GIF from your phone and it
   keeps moving, and a family GIF collection kept only on your Umbrel (the GIF button; nothing is searched on the
