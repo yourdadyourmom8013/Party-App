@@ -1,0 +1,24 @@
+version: "3.7"
+
+# Christmas Countdown 1.0.0. One stock nginx serving one static page. No database, no data folder, no secrets.
+# The page lives in hooks/countdown-files/site (same pattern as the Eyes and Family apps, so Umbrel's Update
+# button delivers a new page). Nothing is published on any host port: the only way in is Umbrel's own login-protected
+# app door on port 8795 (set in umbrel-app.yml). PROXY_AUTH_ADD is deliberately NOT set, so Umbrel's login stays on.
+
+services:
+  app_proxy:
+    environment:
+      # <app-id>_<service>_1
+      APP_HOST: home-tools-countdown_web_1
+      APP_PORT: 80
+
+  web:
+    # Same pinned stock nginx image Eyes and Family already use on this Umbrel (nothing new to download).
+    image: nginx:1.30.8-alpine3.24@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    restart: on-failure
+    mem_limit: 64m
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # Read-only: the page cannot be changed from inside the container.
+      - ${APP_DATA_DIR}/hooks/countdown-files/site:/usr/share/nginx/html:ro

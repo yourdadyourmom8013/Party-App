@@ -1,0 +1,26 @@
+manifestVersion: 1
+id: home-tools-countdown
+category: media
+name: Christmas Countdown
+version: "1.0.0"
+tagline: A festive countdown to Christmas for the TV, with lights, snow and a clock
+description: >-
+  Christmas Countdown is one simple web page with animated lights, falling snow, a live clock and the number of
+  days left until Christmas. Open it in the browser on a TV (for example Silk on a Fire Stick) and leave it full
+  screen. It needs no internet, keeps no data and has no accounts of its own. Open it from your home network at
+  your Umbrel's address and the app's port (8795). It is not shared outside your home.
+developer: Justin
+website: ""
+dependencies: []
+repo: https://github.com/yourdadyourmom8013/Party-App
+support: https://github.com/yourdadyourmom8013/Party-App/issues
+icon: https://raw.githubusercontent.com/yourdadyourmom8013/Party-App/main/home-tools-countdown/icon.png
+gallery: []
+port: 8795
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+releaseNotes: >-
+  First version: lights, snow, a live clock and the days until Christmas. The page scales to fit any TV screen.
+submitter: Justin
+submission: https://github.com/yourdadyourmom8013/Party-App
