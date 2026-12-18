@@ -1,0 +1,71 @@
+version: "3.7"
+
+# M3U Editor 0.1.0 (upstream sparkison/m3u-editor:0.14.4, all-in-one image: app + embedded Postgres 17,
+# Redis and stream proxy). Based on the upstream docker-compose.aio.yml and Matt's guide.
+# - Settings, database and uploads live under ${APP_DATA_DIR}/data/ and survive restarts and updates.
+# - No secrets are written here. The database password and the proxy/Redis token come from the Umbrel's
+#   own per-app secrets (${APP_PASSWORD} and ${APP_SEED}), which umbrelOS creates automatically.
+#   The app's own encryption key is created by M3U Editor on first start and kept in data/config/env.
+# - The door for the TVs is Umbrel's app gateway on port 36400 (from umbrel-app.yml). PROXY_AUTH_ADD "false"
+#   is the same setting the official Jellyfin, Immich, Vaultwarden and Nextcloud apps use, so TV apps can
+#   reach it without the Umbrel sign-in. M3U Editor's admin login and per-TV Playlist Auths protect it.
+# - No other ports are published. Postgres (5432), Redis (36790) and the proxy (38085) stay inside the container.
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: home-tools-m3ueditor_m3u-editor_1
+      APP_PORT: 36400
+      PROXY_AUTH_ADD: "false"
+
+  m3u-editor:
+    image: sparkison/m3u-editor:0.14.4@sha256:c14e6bbbf880fbd47d25c5dc67ba70a674836e5d0edff6dd85fc8cfa64f1ba0a
+    restart: on-failure
+    stop_grace_period: 1m
+    environment:
+      TZ: America/New_York
+
+      # The address the TVs use (the Umbrel's fixed home address). Never localhost.
+      APP_URL: http://192.168.68.51:36400
+      APP_PORT: "36400"
+
+      # Embedded database (inside this container only)
+      ENABLE_POSTGRES: "true"
+      PG_DATABASE: m3ue
+      PG_USER: m3ue
+      PG_PASSWORD: ${APP_PASSWORD}
+      PG_PORT: "5432"
+      POSTGRES_VERSION: "17"
+      DB_CONNECTION: pgsql
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DB_DATABASE: m3ue
+      DB_USERNAME: m3ue
+      DB_PASSWORD: ${APP_PASSWORD}
+
+      # Embedded Redis (internal only)
+      REDIS_ENABLED: "true"
+      REDIS_SERVER_PORT: "36790"
+      REDIS_HOST: localhost
+      REDIS_PASSWORD: ${APP_SEED}
+
+      # Embedded stream proxy (enforces the provider's stream limit)
+      M3U_PROXY_ENABLED: "true"
+      M3U_PROXY_PORT: "38085"
+      M3U_PROXY_HOST: localhost
+      M3U_PROXY_TOKEN: ${APP_SEED}
+    volumes:
+      - ${APP_DATA_DIR}/data/config:/var/www/config
+      - ${APP_DATA_DIR}/data/storage:/var/www/html/storage/app/public
+      - ${APP_DATA_DIR}/data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:36400/up"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,39 @@
+manifestVersion: 1
+id: home-tools-m3ueditor
+storage:
+  dataRoot: data
+category: media
+name: M3U Editor
+version: "0.1.0"
+tagline: Your own private TV list and guide for the TVs, trimmed to sports and your TV shows
+description: >-
+  M3U Editor is a free, open-source playlist and TV guide manager (upstream version 0.14.4, by sparkison).
+  It takes your IPTV provider's login, refreshes the channel list and TV guide every night, lets you keep
+  only the groups you want (for example main sports channels, plus TV shows from Hulu, Disney+, Netflix,
+  Apple TV+, Paramount+ and AMC+), and gives each TV its own login. The TVs then connect to your Umbrel
+  instead of straight to the provider. Its built-in stream proxy keeps you within your provider's stream
+  limit.
+
+
+  It opens at http://192.168.68.51:36400 on your home Wi-Fi. That address skips the Umbrel sign-in on
+  purpose, because TV apps can't sign in to Umbrel. M3U Editor's own admin login and the per-TV logins
+  protect it. No router ports are opened and nothing is published to the internet.
+developer: Justin
+website: https://github.com/m3ue/m3u-editor
+repo: https://github.com/yourdadyourmom8013/Party-App
+support: https://github.com/yourdadyourmom8013/Party-App/issues
+icon: https://raw.githubusercontent.com/yourdadyourmom8013/Party-App/main/home-tools-m3ueditor/icon.png
+gallery: []
+port: 36400
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+releaseNotes: >-
+  0.1.0: first version. Packages the official all-in-one M3U Editor 0.14.4 image (app, database, Redis and
+  stream proxy in one container), pinned to its exact fingerprint. Settings, database and uploads are kept
+  in this app's own data folder, so they survive restarts and updates. The database and proxy passwords are
+  made automatically by the Umbrel, so there is no .env file to edit and no terminal commands. Port 36400
+  is reachable from the home network without the Umbrel sign-in, so IPTV Smarters and other TV apps can
+  connect.
+submitter: Justin
+submission: https://github.com/yourdadyourmom8013/Party-App
