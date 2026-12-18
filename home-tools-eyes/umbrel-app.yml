@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "1.6.0"
+version: "1.7.0"
 tagline: A private chat with a watch party, band finder, shared videos and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a YouTube video you can watch at the
@@ -27,11 +27,11 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  1.6.0 replaces the 2D cartoon audience with real concert crowd video backdrops (5 venues:
-  Small club, Arena, Outdoor amphitheater, Festival field, and Red Rocks-style venue), on-phone
-  camera cutouts with stage-light tinting, synced Crowd Cam jumbotron cutaways, optional frame
-  capture from shared show videos, and per-device Live TV / Sports watch-together using each
-  person's own M3U Editor playlist with fuzzy channel matching, a 0-30s Delay mine slider, and
-  Ready? 3-2-1 cheer sync.
+  1.7.0 upgrades Boy Band's chat to match Family's chat features: send encrypted photos and
+  animated GIFs (shrunk on your phone to strip EXIF/GPS and convert HEIC, stored encrypted on
+  your Umbrel with no automatic file deletion), paste pictures or GIFs into the message box,
+  local GIF collection, press-and-hold or ⋯ message menu with Copy and 6 reactions,
+  selection-safe redraws, "waiting to send" / "Arrived later" labels with unlimited retry, and
+  sealed hide-on-both-phones Delete for everyone & Disappearing messages.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App
