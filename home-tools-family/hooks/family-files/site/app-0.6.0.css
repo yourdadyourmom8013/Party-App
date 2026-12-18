@@ -135,3 +135,44 @@ p.seenrow { margin: .3rem 0; }
 .item, .ev { flex-wrap: wrap; }
 .ev .reacts.itemrx { margin-left: 0; }
 @media (pointer: coarse) { .item, .ev { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; } }
+
+/* 0.7.0: day picker (several days, ranges), repeat choices, "only this one / this and later ones" */
+.dpick { margin: .1rem 0 .3rem; }
+.seg { display: flex; gap: 0; margin: .2rem 0 .3rem; border: 1px solid var(--line); border-radius: .7rem; overflow: hidden; }
+.seg button { flex: 1; border-radius: 0; background: none; padding: .55rem .3rem; font-size: .92rem; min-height: 2.75rem; }
+.seg button.on { background: var(--green); color: #fff; font-weight: 600; }
+.pkhint { margin: .1rem 0 .2rem; }
+.pkbar { display: flex; align-items: center; gap: .3rem; }
+.pkbar .pkname { flex: 1; text-align: center; font-weight: 600; }
+.pkbar .pknav { min-width: 2.75rem; min-height: 2.75rem; padding: 0; font-size: 1.4rem; background: none; color: var(--green); }
+.pkgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; margin: .2rem 0 .4rem; }
+.pkgrid .dow { text-align: center; font-size: .75rem; color: var(--muted); padding: .1rem 0; }
+.pkgrid button.pk { min-height: 2.75rem; padding: 0; border-radius: .55rem; background: none; font-size: 1rem; touch-action: manipulation; }
+.pkgrid button.pk.other { color: var(--muted); opacity: .55; }
+.pkgrid button.pk.today { font-weight: 700; color: var(--green); }
+.pkgrid button.pk.on, .pkgrid button.pk.rs, .pkgrid button.pk.re { background: var(--green); color: #fff; font-weight: 600; }
+.pkgrid button.pk.rng { background: #1f7a3533; border-radius: 0; }
+.pkgrid button.pk.rng.rs { border-radius: .55rem 0 0 .55rem; }
+.pkgrid button.pk.rng.re { border-radius: 0 .55rem .55rem 0; }
+.pkgrid button.pk.rng.rs.re { border-radius: .55rem; }
+.pkgrid button.pk.pend { outline: 2px dashed var(--green); outline-offset: -3px; }
+.chips { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin: .2rem 0 .3rem; }
+.chip { display: inline-flex; align-items: center; gap: .2rem; padding: .25rem .3rem .25rem .7rem; border-radius: 1rem; background: var(--card); border: 1px solid var(--line); font-size: .9rem; }
+.chip .chipx { padding: 0; min-width: 2rem; min-height: 2rem; border-radius: 1rem; background: none; color: var(--muted); font-size: 1.1rem; line-height: 1; }
+.rep .repmore { margin: .3rem 0 .2rem; padding: .3rem .6rem; border-left: 3px solid var(--line); }
+.reprow { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: .35rem 0; }
+.reprow select { flex: 1 1 12rem; width: auto; }
+.reprow input[type=date] { flex: 1 1 10rem; width: auto; }
+input.num { width: 4.5rem; padding: .55rem .6rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--bg); color: inherit; font-size: 16px; }
+.wdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .3rem; margin: .4rem 0; }
+.wdays .wd { min-height: 2.75rem; padding: 0; border-radius: 50%; aspect-ratio: 1; max-width: 3rem; justify-self: center; width: 100%; }
+.wdays .wd.on { background: var(--green); color: #fff; font-weight: 700; }
+.mmode label.check { margin: .35rem 0; }
+.repsum { font-weight: 600; color: var(--fg); }
+.serieslabel { margin: -.3rem 0 .3rem; }
+.ev .rep, .item .rep { color: var(--muted); }
+.ask { position: fixed; inset: 0; background: #0008; display: flex; align-items: flex-end; z-index: 30; }
+.askbox { background: var(--bg); width: 100%; border-radius: 1rem 1rem 0 0; padding: 1rem 1rem calc(env(safe-area-inset-bottom) + 1rem); display: flex; flex-direction: column; gap: .5rem; }
+.askbox button { width: 100%; min-height: 2.9rem; }
+.askbox .askq { margin: 0 0 .3rem; font-weight: 600; }
+input[type=date], input[type=time], input[type=text], textarea, select { font-size: 16px; }   /* 16px: iPhone doesn't zoom in on tap */

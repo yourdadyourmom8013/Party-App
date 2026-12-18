@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.6.0"
+version: "0.7.0"
 tagline: Private family chat, calendar, reminders and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,14 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.7.0: pick several days for an event or reminder (for example Dec 3, 9 and 17), a range of days (Dec 20 to 24),
+  or a mix of both, right on a calendar made for the phone. More ways to repeat: every day, every weekday, chosen
+  weekdays (Mon/Wed/Fri), every few days or weeks, every month on a date or on a position (the 2nd Tuesday, the last
+  Friday), and every year, ending never, on a date, or after a number of times. When you change or delete one date
+  of a repeat or of several dates, choose "Only this one" or "This and later ones". Alerts, "remind again", reactions,
+  "Who can see it" and the Today screen work on every date. A checked copy of the database is saved before the
+  update; nothing is removed by the update itself.
+
   0.6.0: the same emoji reactions as chat (👍 ❤️ 😂 😮 😢 🙏) on calendar events, reminders and grocery items.
   Press and hold an item (or right-click it) and pick an emoji; tap the same emoji again to take it back; tap a
   reaction to see who reacted. Only people who can see an event or reminder can react to it or see its reactions.

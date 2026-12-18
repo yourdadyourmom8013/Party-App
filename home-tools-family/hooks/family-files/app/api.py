@@ -1,4 +1,4 @@
-"""Family app backend (0.6.0): sign-in, family chat, private chats, grocery list, shared calendar, reminders, Today,
+"""Family app backend (0.7.0): sign-in, family chat, private chats, grocery list, shared calendar, reminders, Today,
 phone notifications; 0.5.0 adds emoji reactions, GIFs (from the phone and the family GIF collection) and read receipts.
 
 0.4.0 privacy rule ("who can see it"): an event, a reminder or a private chat is shown, counted, put on Today and
@@ -31,6 +31,11 @@ Signed in (session cookie "fam_s"):
   POST /api/gifs/send {gif, id, room?}  POST /api/gifs/remove {id}
   0.6.0: POST /api/react {kind: event|reminder|grocery, id, emoji, on}   reactions on events, reminders and grocery items
   (returned with the lists as "rx": {emoji: [user ids]}, only for items the person can see)
+  0.7.0: POST /api/events and /api/reminders also take dates: [{day, end_day?}, ...] (several days and ranges, any mix),
+  rule: {freq: daily|weekdays|weekly|monthly|yearly, interval, byday, monthly: date|pos|last, end: never|until|count, until,
+  count} or null, and scope: one|future (for an item that is part of a repeat or of several dates). POST /api/events/delete
+  and /api/reminders/delete take scope: one|future|all. Lists add series_id, occ_n, group, rule, repeat_text. Every row
+  keeps its own "who can see it"; changes to several rows at once only touch rows the person can see.
   GET /api/chat and /api/rooms/msgs also take rfrom=SEQ and then add the reactions (and, for your own messages, the read
   receipts) of the messages from that number on. All of these follow the same rule as messages: members of that chat
   only; admins and the owner page get nothing extra. Nothing here ever contacts anything outside the Umbrel.
@@ -66,6 +71,8 @@ import common as c
 import gif
 import jpeg
 import notify
+import recur
+import series
 import store
 
 PORT = c.env_int("API_PORT", 8080)
@@ -958,7 +965,28 @@ class Handler(BaseHTTPRequestHandler):
     def member_ids(self, conn):
         return {r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0").fetchall()}
 
-    def event_rows(self, rows, names):
+    # 0.7.0: repeats and several dates. The plan (dates only, never names or text) is shown with each row the person can
+    # already see; nothing about rows they can't see is ever added.
+    def series_map(self, conn, kind):
+        out = {}
+        for sid, rule, start in conn.execute("SELECT id, rule, start_day FROM series WHERE kind = ?", (kind,)).fetchall():
+            try:
+                out[sid] = (json.loads(rule), start)
+            except ValueError:
+                pass
+        return out
+
+    def series_out(self, sid, n, smap, legacy=None, day=None):
+        if sid and sid in smap:
+            rule, start = smap[sid]
+            if rule.get("freq") == "dates":
+                return {"series_id": sid, "occ_n": n, "group": True, "rule": None, "repeat_text": recur.summary(rule, start)}
+            return {"series_id": sid, "occ_n": n, "group": False, "rule": dict(rule, start_day=start), "repeat_text": recur.summary(rule, start)}
+        if legacy:
+            return {"series_id": None, "occ_n": None, "group": False, "rule": dict(legacy, start_day=day), "repeat_text": recur.summary(legacy, day)}
+        return {"series_id": None, "occ_n": None, "group": False, "rule": None, "repeat_text": ""}
+
+    def event_rows(self, rows, names, smap=None):
         out = []
         for r in rows:
             e = {"id": r[0], "title": r[1], "note": r[2], "day": r[3], "start_time": r[4], "end_time": r[5],
@@ -966,16 +994,21 @@ class Handler(BaseHTTPRequestHandler):
                  "updated": r[10], "end_day": r[11] if r[11] and r[11] > r[3] else None,
                  "alert": r[12] if r[12] in notify.ALERTS else notify.ALERT_DEFAULT}
             e.update(self.vis_out(r[13], names))
+            e.update(self.series_out(r[14], r[15], smap or {}))
             out.append(e)
         return out
 
     EVENT_SQL = ("SELECT e.id, e.title, e.note, e.day, e.start_time, e.end_time, e.for_user, fu.name, e.created_by, cu.name, "
-                 "e.updated, e.end_day, e.alert, e.visible_to FROM events e LEFT JOIN users fu ON fu.id = e.for_user "
+                 "e.updated, e.end_day, e.alert, e.visible_to, e.series_id, e.occ_n FROM events e LEFT JOIN users fu ON fu.id = e.for_user "
                  "LEFT JOIN users cu ON cu.id = e.created_by ")
     # an event overlaps [from, to] and this person can see it
     EVENT_WHERE = ("e.deleted_at IS NULL AND e.day <= ? AND COALESCE(e.end_day, e.day) >= ? "
                    "AND (e.visible_to IS NULL OR instr(e.visible_to, ?) > 0) ")
+    # the same "who can see it" rule for plain UPDATEs on events (several rows of one series at once)
+    EVENT_SEEN = "(visible_to IS NULL OR instr(visible_to, ?) > 0)"
     MAX_EVENT_DAYS = 62
+    MAX_DATES = 60          # several dates: at most this many days/ranges in one go
+    MAX_REM_DAYS = 62       # several dates on a reminder: at most this many reminders in one go
 
     def events_get(self):
         user, _, refresh = self.session()
@@ -987,10 +1020,10 @@ class Handler(BaseHTTPRequestHandler):
         conn = self.conn()
         with DB_LOCK:
             rows = conn.execute(self.EVENT_SQL + "WHERE " + self.EVENT_WHERE +
-                                "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time, e.title LIMIT 1000",
+                                "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time, e.title LIMIT 3000",
                                 (end, start, "," + user["id"] + ",")).fetchall()
             names = self.names(conn)
-            evs = self.event_rows(rows, names)
+            evs = self.event_rows(rows, names, self.series_map(conn, "event"))
             rx = self.item_reacts(conn, "event")
             for e in evs:
                 if e["id"] in rx:
@@ -998,38 +1031,127 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, {"events": evs, "from": start, "to": end, "today": today_et(), "rev": REV[0]}, refresh)
 
     def seen_event(self, conn, eid, user):
-        """The event row if this person can see it; otherwise 404 (we don't even say it exists)."""
-        row = conn.execute("SELECT deleted_at, visible_to, created_by, alert, end_day FROM events WHERE id = ?", (eid,)).fetchone() if ID_RE.match(eid) else None
+        """The event row if this person can see it; otherwise 404 (we don't even say it exists).
+        (deleted_at, visible_to, created_by, alert, end_day, series_id, occ_n, day)"""
+        row = conn.execute("SELECT deleted_at, visible_to, created_by, alert, end_day, series_id, occ_n, day FROM events WHERE id = ?",
+                           (eid,)).fetchone() if ID_RE.match(eid) else None
         if row and row[1] and ("," + user["id"] + ",") not in row[1]:
             raise HttpError(404, "no-such-event")
         return row
 
+    def read_spans(self, data, key, end_key, max_len):
+        """0.7.0: [(day, end_day or None)] from "dates" (several days and ranges, any mix) or the single day of older phones."""
+        raw = data.get("dates")
+        if raw is None:
+            day = check_day(data.get(key), "day" if key == "day" else "due-day")
+            end_day = check_day(data.get(end_key), "end-day") if end_key and data.get(end_key) else None
+            raw = [{"day": day, "end_day": end_day}]
+        if not isinstance(raw, list) or not 1 <= len(raw) <= self.MAX_DATES:
+            raise HttpError(400, "bad-dates")
+        spans = set()
+        for x in raw:
+            if isinstance(x, str):
+                x = {"day": x}
+            if not isinstance(x, dict):
+                raise HttpError(400, "bad-dates")
+            d = check_day(x.get("day"))
+            e = check_day(x.get("end_day"), "end-day") if x.get("end_day") else None
+            if e and e < d:
+                raise HttpError(400, "end-day-before-start")
+            if e and (datetime.date.fromisoformat(e) - datetime.date.fromisoformat(d)).days > max_len:
+                raise HttpError(400, "too-many-days")
+            spans.add((d, None if e == d else e))
+        spans = sorted(spans)
+        for a, b in zip(spans, spans[1:]):
+            if (a[1] or a[0]) >= b[0]:
+                raise HttpError(400, "dates-overlap")
+        return spans
+
+    def read_rule(self, data, day):
+        """0.7.0: "rule" from the phone -> KEEP (not sent: an edit doesn't change the repeat), None (doesn't repeat) or a rule."""
+        if "rule" not in data:
+            return self.KEEP
+        try:
+            return recur.parse(data.get("rule"), day)
+        except recur.BadRule as e:
+            raise HttpError(400, e.code)
+
+    EDIT_SCOPES = ("one", "future", "all")
+
+    @classmethod
+    def is_edit_scope(cls, data):
+        """True when "scope" is the 0.7 "which dates" choice. For reminders, "scope" has meant personal/family
+        since 0.3 (who sees it); those values are the old meaning and never an edit scope."""
+        return data.get("scope") in cls.EDIT_SCOPES
+
+    def read_scope(self, data, allowed=("one", "future")):
+        s = data.get("scope")
+        if s in ("personal", "family", None, ""):   # the old "who sees it" meaning (reminders), or not given
+            s = "one"
+        if s not in allowed:
+            raise HttpError(400, "bad-scope")
+        return s
+
+    @staticmethod
+    def same_rule(a, b):
+        strip = lambda r: {k: v for k, v in (r or {}).items() if k not in ("start_day", "anchor")} or None
+        return strip(a) == strip(b)
+
+    @staticmethod
+    def carry_rule(old, day):
+        """The same repeat, starting on a new day (a date moved with "this and later ones"). None if it would have ended."""
+        if old.get("end") == "until" and old.get("until", "") < day:
+            return None
+        o = {k: v for k, v in old.items() if k not in ("start_day", "anchor")}
+        try:
+            return recur.parse(o, day)
+        except recur.BadRule:
+            if o.get("freq") == "monthly":
+                o["monthly"] = "pos"
+                return recur.parse(o, day)
+            return recur.parse(dict(o, byday=None), day)
+
+    @staticmethod
+    def span_days(day, end_day):
+        return (datetime.date.fromisoformat(end_day) - datetime.date.fromisoformat(day)).days if end_day else 0
+
+    def when_words(self, spans, start, rule):
+        if rule:
+            return notify.fmt_when(spans[0][0], start) + ", " + recur.summary(rule, spans[0][0]).lower()
+        words = [recur.short_day(d) + ("\u2013" + recur.short_day(e) if e else "") for d, e in spans]
+        if len(words) == 1:
+            d, e = spans[0]
+            return notify.fmt_when(d, start) + (f" to {notify.fmt_when(e, None)}" if e else "")
+        if len(words) > 4:
+            words = words[:3] + [f"{len(words) - 3} more dates"]
+        return recur.join_words(words)
+
     def events_save(self):
         user, _, _ = self.session()
-        data = self.read_json(8192)
+        data = self.read_json(16384)
         title = clean_text(data.get("title"), 120).replace("\n", " ")
         if not title:
             raise HttpError(400, "empty-title")
-        day = check_day(data.get("day"))
-        end_day = check_day(data.get("end_day"), "end-day") if data.get("end_day") else None
-        if end_day and end_day < day:
-            raise HttpError(400, "end-day-before-start")
-        if end_day and (datetime.date.fromisoformat(end_day) - datetime.date.fromisoformat(day)).days > self.MAX_EVENT_DAYS:
-            raise HttpError(400, "too-many-days")
-        if end_day == day:
-            end_day = None
+        spans = self.read_spans(data, "day", "end_day", self.MAX_EVENT_DAYS)
+        day, end_day = spans[0]
         start = None if data.get("all_day") else check_time(data.get("start_time"), "start-time")
         end = check_time(data.get("end_time"), "end-time") if start else None
-        if end and end <= start and not end_day:
+        if end and end <= start and any(not e for _, e in spans):
             raise HttpError(400, "end-before-start")
         note = clean_text(data.get("note"), 1000)
         for_user = str(data.get("for_user") or "") or None
         alert = data.get("alert")
         if alert is not None and alert not in notify.ALERTS:
             raise HttpError(400, "bad-alert")
+        rule = self.read_rule(data, day)
+        if rule not in (None, self.KEEP) and len(spans) > 1:
+            raise HttpError(400, "repeat-needs-one-date")
+        modern = self.is_edit_scope(data) or "rule" in data or "dates" in data
+        scope = self.read_scope(data)
         eid = str(data.get("id") or "")
         conn = self.conn()
         now = c.now()
+        uid_s = "," + user["id"] + ","
         with DB_LOCK:
             if for_user and for_user not in self.member_ids(conn):
                 raise HttpError(400, "no-such-person")
@@ -1042,36 +1164,136 @@ class Handler(BaseHTTPRequestHandler):
                 vis_s = row[1] if vis is self.KEEP else notify.vis_store(vis)
                 if vis is self.KEEP and vis_s and for_user and ("," + for_user + ",") not in vis_s:
                     vis_s = notify.vis_store(notify.vis_list(vis_s) + [for_user])
-                conn.execute("UPDATE events SET title = ?, note = ?, day = ?, start_time = ?, end_time = ?, for_user = ?, "
-                             "end_day = ?, alert = COALESCE(?, alert), visible_to = ?, updated = ? WHERE id = ?",
-                             (title, note, day, start, end, for_user, end_day, alert, vis_s, now, eid))
-                isnew = False
             else:
                 vis_s = None if vis is self.KEEP else notify.vis_store(vis)
+            tpl = {"title": title, "note": note, "start_time": start, "end_time": end, "for_user": for_user,
+                   "alert": alert or (row[3] if row else None) or notify.ALERT_DEFAULT, "visible_to": vis_s, "created_by": creator}
+            s = series.get(conn, row[5]) if row else None
+            if row and s and len(spans) > 1:
+                raise HttpError(400, "one-date-when-editing-series")
+            if row and s and not modern:
+                rule = self.KEEP   # a phone with the 0.6 page: changes only this one
+            if row and s and s["rule"].get("freq") == "dates" and rule not in (None, self.KEEP):
+                raise HttpError(400, "repeat-not-for-several-dates")
+            if row and s and s["rule"].get("freq") != "dates" and rule is not self.KEEP and not self.same_rule(rule, s["rule"]) and scope == "one":
+                raise HttpError(400, "repeat-change-needs-future")
+
+            def update_row(rid, d, e, sid=self.KEEP, n=None):
+                conn.execute("UPDATE events SET title = ?, note = ?, day = ?, start_time = ?, end_time = ?, for_user = ?, "
+                             "end_day = ?, alert = COALESCE(?, alert), visible_to = ?, updated = ?" +
+                             ("" if sid is self.KEEP else ", series_id = ?, occ_n = ?") + " WHERE id = ?",
+                             (title, note, d, start, end, for_user, e, alert, vis_s, now) + (() if sid is self.KEEP else (sid, n)) + (rid,))
+
+            def new_series(first_id, first_exists):
+                """Several dates or a repeat, starting with first_id (already a row, or to be made)."""
+                nonlocal ids
+                if len(spans) > 1:
+                    sid = series.create(conn, "event", {"freq": "dates"}, day, 0, tpl, creator, now, filled_n=len(spans))
+                    conn.execute("UPDATE series SET filled_until = '9999-12-31' WHERE id = ?", (sid,))
+                    for i, (d, e) in enumerate(spans):
+                        if i == 0 and first_exists:
+                            update_row(first_id, d, e, sid, 1)
+                            ids.append(first_id)
+                        else:
+                            nid = first_id if i == 0 else series.new_id("e-")
+                            series.insert_event(conn, nid, tpl, d, e, sid, i + 1, now)
+                            ids.append(nid)
+                    return sid
+                sid = series.create(conn, "event", rule, day, self.span_days(day, end_day), tpl, creator, now,
+                                    filled_n=1 if first_exists else 0)
+                sobj = series.get(conn, sid)
+                if first_exists:
+                    update_row(first_id, day, end_day, sid, 1)
+                    ids.append(first_id)
+                ids.extend(series.fill_events(conn, sobj, now, first_id=None if first_exists else first_id))
+                return sid
+
+            ids = []
+            isnew = False
+            if not row:
                 if not ID_RE.match(eid):
                     eid = "e-" + uuid.uuid4().hex
-                isnew = conn.execute("INSERT OR IGNORE INTO events (id, title, note, day, start_time, end_time, for_user, created_by, "
-                                     "created, updated, end_day, alert, visible_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                     (eid, title, note, day, start, end, for_user, user["id"], now, now, end_day,
-                                      alert or notify.ALERT_DEFAULT, vis_s)).rowcount == 1
+                if len(spans) == 1 and rule in (None, self.KEEP):
+                    isnew = conn.execute("INSERT OR IGNORE INTO events (id, title, note, day, start_time, end_time, for_user, created_by, "
+                                         "created, updated, end_day, alert, visible_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                         (eid, title, note, day, start, end, for_user, user["id"], now, now, end_day,
+                                          alert or notify.ALERT_DEFAULT, vis_s)).rowcount == 1
+                    ids = [eid]
+                else:
+                    new_series(eid, False)
+                    isnew = True
+            elif not s:
+                # a plain event: stays plain, or becomes the first of several dates / of a repeat
+                if len(spans) == 1 and rule in (None, self.KEEP):
+                    update_row(eid, day, end_day)
+                else:
+                    new_series(eid, True)
+                ids = ids or [eid]
+            elif s["rule"].get("freq") == "dates":
+                update_row(eid, day, end_day)
+                if scope == "future":
+                    # the same change for the later dates of the group (each keeps its own date)
+                    conn.execute("UPDATE events SET title = ?, note = ?, start_time = ?, end_time = ?, for_user = ?, alert = COALESCE(?, alert), "
+                                 "visible_to = ?, updated = ? WHERE series_id = ? AND id != ? AND deleted_at IS NULL AND day >= ? AND " + self.EVENT_SEEN,
+                                 (title, note, start, end, for_user, alert, vis_s, now, s["id"], eid, row[7], uid_s))
+                    s["tpl"] = tpl
+                    series.save(conn, s, now)
+                ids = [eid]
+            else:
+                old_day = row[7]
+                same_plan = (rule is self.KEEP or self.same_rule(rule, s["rule"])) and day == old_day \
+                    and self.span_days(day, end_day) == s["span_days"]
+                if scope == "one":
+                    update_row(eid, day, end_day)
+                elif same_plan:
+                    update_row(eid, day, end_day)
+                    for rid, d in conn.execute("SELECT id, day FROM events WHERE series_id = ? AND id != ? AND deleted_at IS NULL AND day >= ? AND "
+                                               + self.EVENT_SEEN, (s["id"], eid, old_day, uid_s)).fetchall():
+                        e2 = series.plus_days(d, s["span_days"]) if s["span_days"] else None
+                        update_row(rid, d, e2)
+                    s["tpl"] = tpl
+                    series.save(conn, s, now)
+                else:
+                    # the plan changed from this one on: the old series stops before it, a new one starts here
+                    conn.execute("UPDATE events SET deleted_at = ?, updated = ? WHERE series_id = ? AND id != ? AND deleted_at IS NULL AND day >= ? AND "
+                                 + self.EVENT_SEEN, (now, now, s["id"], eid, old_day, uid_s))
+                    series.end(conn, s, series.plus_days(old_day, -1), now)
+                    if rule is self.KEEP:
+                        rule = self.carry_rule(s["rule"], day)
+                    if rule is None:
+                        update_row(eid, day, end_day, None, None)
+                    else:
+                        new_series(eid, True)
+                ids = ids or [eid]
             conn.commit()
+            chatclean.sweep_item_reactions(conn)
             others = [u for u in notify.audience(conn, vis_s) if u != user["id"]]
         bump()
-        if isnew and (end_day or day) >= today_et():
-            when_txt = notify.fmt_when(day, start) + (f" to {notify.fmt_when(end_day, None)}" if end_day else "")
+        last = max((e or d) for d, e in spans)
+        if isnew and last >= today_et():
+            when_txt = self.when_words(spans, start, rule if rule not in (None, self.KEEP) else None)
             notify.enqueue(others, "event", {"t": "event", "title": f"New on the calendar ({user['name']})",
                                              "body": f"{title[:100]}, {when_txt}", "url": "/#calendar",
                                              "tag": "ev-" + eid})
-        return self.send(200, {"ok": True, "id": eid})
+        return self.send(200, {"ok": True, "id": eid, "ids": ids or [eid]})
 
     def events_delete(self):
         user, _, _ = self.session()
-        eid = str(self.read_json(1024).get("id") or "")
+        data = self.read_json(1024)
+        eid = str(data.get("id") or "")
+        scope = self.read_scope(data, ("one", "future", "all"))
         conn = self.conn()
+        now = c.now()
         with DB_LOCK:
-            self.seen_event(conn, eid, user)
-            conn.execute("UPDATE events SET deleted_at = ?, updated = ? WHERE id = ? AND deleted_at IS NULL",
-                             (c.now(), c.now(), eid)).rowcount
+            row = self.seen_event(conn, eid, user)
+            n = conn.execute("UPDATE events SET deleted_at = ?, updated = ? WHERE id = ? AND deleted_at IS NULL", (now, now, eid)).rowcount
+            s = series.get(conn, row[5]) if row else None
+            if s and scope != "one":
+                # only the ones this person can see (a "just this one" change may have hidden some from them)
+                n += conn.execute("UPDATE events SET deleted_at = ?, updated = ? WHERE series_id = ? AND deleted_at IS NULL AND " + self.EVENT_SEEN +
+                                  (" AND day >= ?" if scope == "future" else ""),
+                                  (now, now, s["id"], "," + user["id"] + ",") + ((row[7],) if scope == "future" else ())).rowcount
+                series.end(conn, s, series.plus_days(row[7], -1) if scope == "future" else "0000-00-00", now)
             conn.commit()
             chatclean.sweep_item_reactions(conn)   # 0.6.0: its reactions are erased with it
         bump()
@@ -1079,21 +1301,23 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------------- reminders
     REM_SQL = ("SELECT r.id, r.title, r.note, r.due_day, r.due_time, r.scope, r.assignee, au.name, r.created_by, cu.name, "
-               "r.done_at, du.name, r.due_ts, r.visible_to, r.repeat, r.nag FROM reminders r LEFT JOIN users au ON au.id = r.assignee "
-               "LEFT JOIN users cu ON cu.id = r.created_by LEFT JOIN users du ON du.id = r.done_by ")
+               "r.done_at, du.name, r.due_ts, r.visible_to, r.repeat, r.nag, r.series_id, r.occ_n, r.anchor_day FROM reminders r "
+               "LEFT JOIN users au ON au.id = r.assignee LEFT JOIN users cu ON cu.id = r.created_by LEFT JOIN users du ON du.id = r.done_by ")
     REPEATS = ("none", "daily", "weekly", "monthly")
     NAGS = ("off", "15m", "1h", "1d")
 
-    def rem_rows(self, rows, names):
+    def rem_rows(self, rows, names, smap=None):
         now = c.now()
         out = []
         for r in rows:
             vis = r[13] or (notify.vis_store([r[8]]) if r[5] == "personal" else None)
+            rep = r[14] if r[14] in self.REPEATS else "none"
             x = {"id": r[0], "title": r[1], "note": r[2], "due_day": r[3], "due_time": r[4], "scope": r[5],
                  "assignee": r[6], "assignee_name": r[7], "created_by": r[8], "by_name": r[9], "done": r[10] is not None,
                  "done_name": r[11], "overdue": r[10] is None and r[12] < now and (r[4] is not None or r[3] < today_et()),
-                 "repeat": r[14] if r[14] in self.REPEATS else "none", "nag": r[15] if r[15] in self.NAGS else "off"}
+                 "repeat": rep, "nag": r[15] if r[15] in self.NAGS else "off"}
             x.update(self.vis_out(vis, names))
+            x.update(self.series_out(r[16], r[17], smap or {}, recur.legacy_rule(rep, r[3], r[18]) if not r[16] else None, r[3]))
             out.append(x)
         return out
 
@@ -1116,7 +1340,7 @@ class Handler(BaseHTTPRequestHandler):
                 rows = conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NULL "
                                     "ORDER BY r.due_ts, r.title LIMIT 500", self.rem_args(user)).fetchall()
             names = self.names(conn)
-            rems_out = self.rem_rows(rows, names)
+            rems_out = self.rem_rows(rows, names, self.series_map(conn, "reminder"))
             rx = self.item_reacts(conn, "reminder")
             for x in rems_out:
                 if x["id"] in rx:
@@ -1135,13 +1359,30 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "no-such-reminder")
         return row
 
+    REM_SEEN = ("(CASE WHEN visible_to IS NOT NULL THEN instr(visible_to, ?) > 0 WHEN scope = 'personal' THEN created_by = ? ELSE 1 END)")
+
+    def insert_reminder(self, conn, rid, tpl, day, sid, n, now, repeat="none"):
+        due = et_ts(day, tpl.get("due_time"))
+        conn.execute("INSERT OR IGNORE INTO reminders (id, title, note, due_day, due_time, due_ts, scope, assignee, "
+                     "created_by, created, updated, notified_at, visible_to, repeat, nag, anchor_day, series_id, occ_n) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (rid, tpl["title"], tpl.get("note", ""), day, tpl.get("due_time"), due, tpl["scope"], tpl.get("assignee"),
+                      tpl["created_by"], now, now, now if due <= now else None, tpl.get("visible_to"), repeat, tpl.get("nag") or "off",
+                      int(day[8:10]), sid, n))
+
     def reminders_save(self):
         user, _, _ = self.session()
-        data = self.read_json(8192)
+        data = self.read_json(16384)
         title = clean_text(data.get("title"), 120).replace("\n", " ")
         if not title:
             raise HttpError(400, "empty-title")
-        day = check_day(data.get("due_day"), "due-day")
+        spans = self.read_spans(data, "due_day", None, self.MAX_REM_DAYS)
+        days = []
+        for d, e in spans:   # a range of days = one reminder for each day in it
+            days.extend(series.plus_days(d, i) for i in range(self.span_days(d, e) + 1))
+        if len(days) > self.MAX_REM_DAYS:
+            raise HttpError(400, "too-many-days")
+        day = days[0]
         tm = check_time(data.get("due_time"), "due-time")
         note = clean_text(data.get("note"), 1000)
         repeat = data.get("repeat")
@@ -1150,10 +1391,16 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "bad-repeat")
         if nag is not None and nag not in self.NAGS:
             raise HttpError(400, "bad-nag")
+        rule = self.read_rule(data, day)
+        if rule not in (None, self.KEEP) and len(days) > 1:
+            raise HttpError(400, "repeat-needs-one-date")
+        modern = self.is_edit_scope(data) or "rule" in data or "dates" in data
+        scope = self.read_scope(data)
         due = et_ts(day, tm)
         rid = str(data.get("id") or "")
         conn = self.conn()
         now = c.now()
+        ids = []
         with DB_LOCK:
             exists = ID_RE.match(rid) and conn.execute("SELECT 1 FROM reminders WHERE id = ?", (rid,)).fetchone()
             old = self.own_reminder(conn, rid, user) if exists else None
@@ -1163,7 +1410,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(400, "no-such-person")
             vis = self.read_vis(conn, data, creator, (assignee,))
             if vis is self.KEEP:
-                if "scope" in data:  # a phone with the 0.3 app: "family" = everyone, "personal" = just the maker
+                if "scope" in data and data.get("scope") in ("personal", "family"):  # a phone with the 0.3 app
                     if data.get("scope") == "personal":
                         vis = notify.vis_list(old[3]) if old and old[3] else [creator]
                         if old is None or not old[3]:
@@ -1177,27 +1424,105 @@ class Handler(BaseHTTPRequestHandler):
             vis_s = notify.vis_store(vis)
             # older app versions only know "family"/"personal": anything not for everyone is stored as personal, so a
             # rolled-back app shows it to its maker only (never to more people than chosen)
-            scope = "family" if vis_s is None else "personal"
-            anchor = int(day[8:10])
-            if old:
-                # changing the due time re-arms the notification (only if the new time is still ahead)
+            vscope = "family" if vis_s is None else "personal"
+            extra = conn.execute("SELECT series_id, occ_n, due_day, repeat, anchor_day, nag FROM reminders WHERE id = ?", (rid,)).fetchone() if old else None
+            s = series.get(conn, extra[0]) if extra else None
+            tpl = {"title": title, "note": note, "due_time": tm, "scope": vscope, "assignee": assignee, "visible_to": vis_s,
+                   "nag": nag or (extra[5] if extra else None) or "off", "created_by": creator}
+            if s and len(days) > 1:
+                raise HttpError(400, "one-date-when-editing-series")
+            if s and not modern:
+                rule, repeat = self.KEEP, None   # a phone with the 0.6 page: changes only this one, the repeat stays
+            if s and s["rule"].get("freq") == "dates" and rule not in (None, self.KEEP):
+                raise HttpError(400, "repeat-not-for-several-dates")
+            if s and s["rule"].get("freq") != "dates" and rule is not self.KEEP and not self.same_rule(rule, s["rule"]) and scope == "one":
+                raise HttpError(400, "repeat-change-needs-future")
+            uargs = self.rem_args(user)
+
+            def update_row(xid, d, sid=self.KEEP, n=None, rep=None):
+                due2 = et_ts(d, tm)
                 conn.execute("UPDATE reminders SET title = ?, note = ?, due_day = ?, due_time = ?, due_ts = ?, scope = ?, "
                              "assignee = ?, visible_to = ?, repeat = COALESCE(?, repeat), nag = COALESCE(?, nag), anchor_day = ?, "
                              "updated = ?, nag_last = CASE WHEN due_ts != ? THEN NULL ELSE nag_last END, "
-                             "notified_at = CASE WHEN due_ts != ? AND ? > ? THEN NULL ELSE notified_at END WHERE id = ?",
-                             (title, note, day, tm, due, scope, assignee, vis_s, repeat, nag, anchor, now, due, due, due, now, rid))
-            else:
+                             "notified_at = CASE WHEN due_ts != ? AND ? > ? THEN NULL ELSE notified_at END" +
+                             ("" if sid is self.KEEP else ", series_id = ?, occ_n = ?") + " WHERE id = ?",
+                             (title, note, d, tm, due2, vscope, assignee, vis_s, rep, nag, int(d[8:10]), now, due2, due2, due2, now)
+                             + (() if sid is self.KEEP else (sid, n)) + (xid,))
+
+            def new_series(first_id, first_exists):
+                if len(days) > 1:
+                    sid = series.create(conn, "reminder", {"freq": "dates"}, day, 0, tpl, creator, now, filled_n=len(days))
+                    for i, d in enumerate(days):
+                        if i == 0 and first_exists:
+                            update_row(first_id, d, sid, 1, "none")
+                            ids.append(first_id)
+                        else:
+                            nid = first_id if i == 0 else series.new_id("r-")
+                            self.insert_reminder(conn, nid, tpl, d, sid, i + 1, now)
+                            ids.append(nid)
+                    return
+                sid = series.create(conn, "reminder", rule, day, 0, tpl, creator, now, filled_n=1)
+                rep = recur.legacy_value(rule, day)
+                if first_exists:
+                    update_row(first_id, day, sid, 1, rep)
+                else:
+                    self.insert_reminder(conn, first_id, tpl, day, sid, 1, now, rep)
+                ids.append(first_id)
+
+            if not old:
                 if not ID_RE.match(rid):
                     rid = "r-" + uuid.uuid4().hex
-                # already past when made: don't notify about it
-                conn.execute("INSERT OR IGNORE INTO reminders (id, title, note, due_day, due_time, due_ts, scope, assignee, "
-                             "created_by, created, updated, notified_at, visible_to, repeat, nag, anchor_day) "
-                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                             (rid, title, note, day, tm, due, scope, assignee, user["id"], now, now, now if due <= now else None,
-                              vis_s, repeat or "none", nag or "off", anchor))
+                if len(days) == 1 and rule in (None, self.KEEP):
+                    # a plain reminder (also what phones with the 0.6 page make, with their own daily/weekly/monthly repeat)
+                    self.insert_reminder(conn, rid, tpl, day, None, None, now, (repeat or "none") if rule is self.KEEP else "none")
+                    ids = [rid]
+                else:
+                    new_series(rid, False)
+            elif not s:
+                legacy = recur.legacy_rule(extra[3], extra[2], extra[4]) if extra[3] in ("daily", "weekly", "monthly") else None
+                if len(days) == 1 and (rule is self.KEEP or rule is None or (legacy and self.same_rule(rule, legacy) and day == extra[2])):
+                    # stays plain: KEEP -> the old phone's "repeat" (if sent); None -> doesn't repeat; same old repeat -> kept as it was
+                    rep = repeat if rule is self.KEEP else ("none" if rule is None else None)
+                    update_row(rid, day, rep=rep)
+                    if rule is not self.KEEP and rule is not None:
+                        conn.execute("UPDATE reminders SET anchor_day = ? WHERE id = ?", (extra[4], rid))   # keep "the 31st"
+                else:
+                    new_series(rid, True)
+                ids = ids or [rid]
+            elif s["rule"].get("freq") == "dates":
+                update_row(rid, day)
+                if scope == "future":
+                    conn.execute("UPDATE reminders SET title = ?, note = ?, due_time = ?, scope = ?, assignee = ?, visible_to = ?, "
+                                 "nag = COALESCE(?, nag), updated = ? WHERE series_id = ? AND id != ? AND deleted_at IS NULL AND done_at IS NULL "
+                                 "AND due_day >= ? AND " + self.REM_SEEN, (title, note, tm, vscope, assignee, vis_s, nag, now, s["id"], rid, extra[2]) + uargs)
+                    for xid, d in conn.execute("SELECT id, due_day FROM reminders WHERE series_id = ? AND id != ? AND deleted_at IS NULL AND done_at IS NULL "
+                                               "AND due_day >= ?", (s["id"], rid, extra[2])).fetchall():
+                        due2 = et_ts(d, tm)
+                        conn.execute("UPDATE reminders SET due_ts = ?, notified_at = CASE WHEN due_ts != ? AND ? > ? THEN NULL ELSE notified_at END, "
+                                     "nag_last = CASE WHEN due_ts != ? THEN NULL ELSE nag_last END WHERE id = ? AND " + self.REM_SEEN,
+                                     (due2, due2, due2, now, due2, xid) + uargs)
+                    s["tpl"] = tpl
+                    series.save(conn, s, now)
+                ids = [rid]
+            else:
+                same_plan = (rule is self.KEEP or self.same_rule(rule, s["rule"])) and day == extra[2]
+                if scope == "one" or same_plan:
+                    update_row(rid, day)
+                    if scope == "future":
+                        s["tpl"] = tpl
+                        series.save(conn, s, now)
+                else:
+                    series.end(conn, s, series.plus_days(extra[2], -1), now)
+                    if rule is self.KEEP:
+                        rule = self.carry_rule(s["rule"], day)
+                    if rule is None:
+                        update_row(rid, day, None, None, "none")
+                    else:
+                        new_series(rid, True)
+                ids = ids or [rid]
             conn.commit()
         bump()
-        return self.send(200, {"ok": True, "id": rid})
+        return self.send(200, {"ok": True, "id": rid, "ids": ids or [rid]})
 
     @staticmethod
     def next_due_day(day, repeat, anchor):
@@ -1210,6 +1535,42 @@ class Handler(BaseHTTPRequestHandler):
         last = (datetime.date(y + (m == 12), m % 12 + 1, 1) - datetime.timedelta(days=1)).day
         return datetime.date(y, m, min(anchor or d.day, last)).isoformat()
 
+    def make_next(self, conn, rid, r, now):
+        """A repeating reminder was ticked off (or just this one was deleted): make the next one. Returns its id or None.
+        r = (done_at, repeat, due_day, due_time, anchor_day, next_id, title, note, scope, assignee, created_by, visible_to, nag, series_id, occ_n)"""
+        s = series.get(conn, r[13])
+        if s and s["rule"].get("freq") != "dates":
+            if s["ended_at"]:
+                return None
+            tpl = s["tpl"]
+            n, floor = r[14] or 1, series.plus_days(today_et(), -1)
+            while True:
+                nx = recur.next_after(s["rule"], s["start_day"], n, floor)
+                if nx is None:
+                    return None
+                n, day = nx
+                if et_ts(day, tpl.get("due_time")) > now:
+                    break
+                floor = None
+            nxt = "r-" + uuid.uuid4().hex
+            self.insert_reminder(conn, nxt, tpl, day, s["id"], n, now, recur.legacy_value(s["rule"], s["start_day"]))
+            return nxt
+        if s or r[1] not in ("daily", "weekly", "monthly"):
+            return None
+        day = r[2]
+        for _ in range(1000):
+            day = self.next_due_day(day, r[1], r[4])
+            if et_ts(day, r[3]) > now:
+                break
+        nxt = "r-" + uuid.uuid4().hex
+        conn.execute("INSERT INTO reminders (id, title, note, due_day, due_time, due_ts, scope, assignee, created_by, "
+                     "created, updated, visible_to, repeat, nag, anchor_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (nxt, r[6], r[7], day, r[3], et_ts(day, r[3]), r[8], r[9], r[10], now, now, r[11], r[1], r[12], r[4]))
+        return nxt
+
+    REM_FULL = ("SELECT done_at, repeat, due_day, due_time, anchor_day, next_id, title, note, scope, assignee, "
+                "created_by, visible_to, nag, series_id, occ_n FROM reminders WHERE id = ?")
+
     def reminders_done(self):
         user, _, _ = self.session()
         data = self.read_json(1024)
@@ -1219,43 +1580,49 @@ class Handler(BaseHTTPRequestHandler):
         nxt = None
         with DB_LOCK:
             self.own_reminder(conn, rid, user)
-            r = conn.execute("SELECT done_at, repeat, due_day, due_time, anchor_day, next_id, title, note, scope, assignee, "
-                             "created_by, visible_to, nag FROM reminders WHERE id = ?", (rid,)).fetchone()
+            r = conn.execute(self.REM_FULL, (rid,)).fetchone()
             if data.get("done", True):
                 conn.execute("UPDATE reminders SET done_at = COALESCE(done_at, ?), done_by = COALESCE(done_by, ?), updated = ? "
                              "WHERE id = ?", (now, user["id"], now, rid))
-                if r[0] is None and r[1] in ("daily", "weekly", "monthly") and not r[5]:
+                if r[0] is None and not r[5]:
                     # a repeating reminder: ticking it off makes the next one (the finished one stays in "done")
-                    day = r[2]
-                    for _ in range(1000):
-                        day = self.next_due_day(day, r[1], r[4])
-                        if et_ts(day, r[3]) > now:
-                            break
-                    nxt = "r-" + uuid.uuid4().hex
-                    conn.execute("INSERT INTO reminders (id, title, note, due_day, due_time, due_ts, scope, assignee, created_by, "
-                                 "created, updated, visible_to, repeat, nag, anchor_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                 (nxt, r[6], r[7], day, r[3], et_ts(day, r[3]), r[8], r[9], r[10], now, now, r[11], r[1], r[12], r[4]))
-                    conn.execute("UPDATE reminders SET next_id = ? WHERE id = ?", (nxt, rid))
+                    nxt = self.make_next(conn, rid, r, now)
+                    if nxt:
+                        conn.execute("UPDATE reminders SET next_id = ? WHERE id = ?", (nxt, rid))
             else:
                 conn.execute("UPDATE reminders SET done_at = NULL, done_by = NULL, updated = ? WHERE id = ?", (now, rid))
                 if r[5]:  # undo: take back the next one we made, if nobody has touched it yet
                     conn.execute("UPDATE reminders SET deleted_at = ? WHERE id = ? AND done_at IS NULL AND updated = created", (now, r[5]))
                     conn.execute("UPDATE reminders SET next_id = NULL WHERE id = ?", (rid,))
             conn.commit()
+            chatclean.sweep_item_reactions(conn)
         bump()
         return self.send(200, {"ok": True, "next_id": nxt})
 
     def reminders_delete(self):
         user, _, _ = self.session()
-        rid = str(self.read_json(1024).get("id") or "")
+        data = self.read_json(1024)
+        rid = str(data.get("id") or "")
+        scope = self.read_scope(data, ("one", "future", "all"))
         conn = self.conn()
+        now = c.now()
+        nxt = None
         with DB_LOCK:
             self.own_reminder(conn, rid, user)
-            conn.execute("UPDATE reminders SET deleted_at = ?, updated = ? WHERE id = ?", (c.now(), c.now(), rid))
+            r = conn.execute(self.REM_FULL, (rid,)).fetchone()
+            conn.execute("UPDATE reminders SET deleted_at = ?, updated = ? WHERE id = ?", (now, now, rid))
+            s = series.get(conn, r[13])
+            if s and scope == "one" and s["rule"].get("freq") != "dates" and r[0] is None and not r[5] and self.is_edit_scope(data):
+                nxt = self.make_next(conn, rid, r, now)   # skip just this one: the next one is made
+            elif s and scope != "one":
+                conn.execute("UPDATE reminders SET deleted_at = ?, updated = ? WHERE series_id = ? AND deleted_at IS NULL AND " + self.REM_SEEN +
+                             (" AND done_at IS NULL AND due_day >= ?" if scope == "future" else ""),
+                             (now, now, s["id"]) + self.rem_args(user) + ((r[2],) if scope == "future" else ()))
+                series.end(conn, s, series.plus_days(r[2], -1) if scope == "future" else "0000-00-00", now)
             conn.commit()
             chatclean.sweep_item_reactions(conn)   # 0.6.0
         bump()
-        return self.send(200, {"ok": True})
+        return self.send(200, {"ok": True, "next_id": nxt})
 
     # ---------------------------------------------------------------- 0.6.0: reactions on events, reminders and grocery items
     # The same six emoji as chat. Same privacy rule as the lists: you can react to, and see reactions on, only items you
@@ -1841,9 +2208,9 @@ class Handler(BaseHTTPRequestHandler):
             names = self.names(conn)
             events = self.event_rows(conn.execute(self.EVENT_SQL + "WHERE " + self.EVENT_WHERE +
                                                   "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time LIMIT 8",
-                                                  (week, td, "," + user["id"] + ",")).fetchall(), names)
+                                                  (week, td, "," + user["id"] + ",")).fetchall(), names, self.series_map(conn, "event"))
             rems = self.rem_rows(conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NULL AND r.due_day <= ? "
-                                              "ORDER BY r.due_ts LIMIT 10", self.rem_args(user) + (td,)).fetchall(), names)
+                                              "ORDER BY r.due_ts LIMIT 10", self.rem_args(user) + (td,)).fetchall(), names, self.series_map(conn, "reminder"))
             cp = self.chat_prefs(conn, user["id"])
             rxr = self.item_reacts(conn, "reminder")
             for x in rems:
@@ -1939,6 +2306,7 @@ ROUTES = {
 def main():
     open_db()
     chatclean.on_change = bump
+    notify.ON_CHANGE[0] = bump
     threading.Thread(target=notify.worker, args=(lambda: None if STATE["degraded"] or STATE["blocked"] else STATE["conn"], DB_LOCK),
                      daemon=True, name="notifier").start()
     srv = ThreadingHTTPServer((BIND, PORT), Handler)

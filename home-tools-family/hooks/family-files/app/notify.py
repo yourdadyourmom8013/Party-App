@@ -31,12 +31,14 @@ import urllib.request
 
 import chatclean
 import common as c
+import series
 
 PUSH_URL = None
 TEST_HOSTS = []
 PRESENCE = {}  # session_hash -> {"active": n, "last": ts, "start": ts, "hidden": ts}
 PLOCK = threading.Lock()
 JOBS = queue.Queue(maxsize=500)
+ON_CHANGE = [lambda: None]   # 0.7.0: api.py sets this so open phones refresh after a top-up
 STATS = {"sent": 0, "failed": 0, "skipped_open": 0, "last_error": ""}
 OPEN_GRACE_S = c.env_int("PRESENCE_GRACE_S", 8)
 # Same list as push/webpush.mjs: only the standard push services (no SSRF to anything else).
@@ -485,6 +487,7 @@ def worker(get_conn, lock):
     """Background thread: sends queued notifications and checks reminders every 20 s."""
     last_scan = 0.0
     scan_every = c.env_int("REMINDER_SCAN_S", 20)
+    last_topup = 0.0   # 0.7.0: repeating events are kept written out about a year ahead (checked every hour)
     while True:
         try:
             uid, kind, payload = JOBS.get(timeout=min(5, scan_every))
@@ -502,6 +505,13 @@ def worker(get_conn, lock):
                     chatclean.sweep(conn, lock)   # disappearing messages: erase what has expired
                 except Exception as e:
                     c.log("api", "sweep_error", kind=c.scrub(type(e).__name__, 40))
+                if time.time() - last_topup > c.env_int("SERIES_TOPUP_S", 3600):
+                    last_topup = time.time()
+                    try:
+                        if series.topup(conn, lock):
+                            ON_CHANGE[0]()
+                    except Exception as e:
+                        c.log("api", "topup_error", kind=c.scrub(type(e).__name__, 40))
                 for who, payload in due_reminders(conn, lock) + reminder_nags(conn, lock):
                     for u in who:
                         send_to_user(conn, lock, u, "reminder", payload)

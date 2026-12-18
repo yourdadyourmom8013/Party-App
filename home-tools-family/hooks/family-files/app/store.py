@@ -132,6 +132,22 @@ CREATE TABLE IF NOT EXISTS item_reactions (
   PRIMARY KEY (kind, item_id, user_id, emoji));
 CREATE INDEX IF NOT EXISTS item_reactions_item ON item_reactions (kind, item_id)
 """,
+    # 0.7.0: several dates and more repeat choices for events and reminders. ADD-ONLY: four new nullable columns and one
+    # new table. The 0.6.0 code ignores all of them (tested with the 0.7.1 rollback): every date of a repeating event or
+    # of several dates is an ordinary events/reminders row with its own "who can see it", so the old app still shows it
+    # to the right people. "series" holds the plan (rule = dates only) and a template for dates still to be written out.
+    7: """
+ALTER TABLE events ADD COLUMN series_id TEXT;
+ALTER TABLE events ADD COLUMN occ_n INTEGER;
+ALTER TABLE reminders ADD COLUMN series_id TEXT;
+ALTER TABLE reminders ADD COLUMN occ_n INTEGER;
+CREATE TABLE IF NOT EXISTS series (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('event', 'reminder')), rule TEXT NOT NULL, start_day TEXT NOT NULL,
+  span_days INTEGER NOT NULL DEFAULT 0, tpl TEXT NOT NULL DEFAULT '{}', filled_until TEXT, filled_n INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, ended_at REAL);
+CREATE INDEX IF NOT EXISTS events_series ON events (series_id);
+CREATE INDEX IF NOT EXISTS reminders_series ON reminders (series_id)
+""",
 }
 LATEST = max(MIGRATIONS)
 
