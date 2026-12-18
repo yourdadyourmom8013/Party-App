@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "1.5.0"
+version: "1.6.0"
 tagline: A private chat with a watch party, band finder, shared videos and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a YouTube video you can watch at the
@@ -27,10 +27,11 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  New Audience mode for live shows (off until you turn it on): the concert plays on a big screen
-  over a crowd that matches the venue (club, theater, arena, Red Rocks style amphitheater, festival,
-  beach...), with stage lights and a night or day sky. Tap Join the crowd and you two stand in the
-  front row, cut out from your cameras right on your phones (or shown by initials). Includes the
-  1.4.1 Find fix.
+  1.6.0 replaces the 2D cartoon audience with real concert crowd video backdrops (5 venues:
+  Small club, Arena, Outdoor amphitheater, Festival field, and Red Rocks-style venue), on-phone
+  camera cutouts with stage-light tinting, synced Crowd Cam jumbotron cutaways, optional frame
+  capture from shared show videos, and per-device Live TV / Sports watch-together using each
+  person's own M3U Editor playlist with fuzzy channel matching, a 0-30s Delay mine slider, and
+  Ready? 3-2-1 cheer sync.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App
