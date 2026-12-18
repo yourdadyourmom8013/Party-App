@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: media
 name: M3U Editor
-version: "0.1.0"
+version: "0.1.1"
 tagline: Your own private TV list and guide for the TVs, trimmed to sports and your TV shows
 description: >-
   M3U Editor is a free, open-source playlist and TV guide manager (upstream version 0.14.4, by sparkison).
@@ -29,11 +29,9 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  0.1.0: first version. Packages the official all-in-one M3U Editor 0.14.4 image (app, database, Redis and
-  stream proxy in one container), pinned to its exact fingerprint. Settings, database and uploads are kept
-  in this app's own data folder, so they survive restarts and updates. The database and proxy passwords are
-  made automatically by the Umbrel, so there is no .env file to edit and no terminal commands. Port 36400
-  is reachable from the home network without the Umbrel sign-in, so IPTV Smarters and other TV apps can
-  connect.
+  0.1.1: fixes the database not starting. In 0.1.0 the database folder held a small note file from the
+  package, and the database refuses to set itself up in a folder that isn't empty. The database now uses a
+  new, empty folder (data/pgdata) that the Umbrel creates on its own. Same M3U Editor 0.14.4 program, same
+  address and port 36400, same settings. The old data/postgres folder is left as it is.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App

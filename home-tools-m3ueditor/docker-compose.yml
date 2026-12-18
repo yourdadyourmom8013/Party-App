@@ -57,7 +57,7 @@ services:
     volumes:
       - ${APP_DATA_DIR}/data/config:/var/www/config
       - ${APP_DATA_DIR}/data/storage:/var/www/html/storage/app/public
-      - ${APP_DATA_DIR}/data/postgres:/var/lib/postgresql/data
+      - ${APP_DATA_DIR}/data/pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:36400/up"]
       interval: 30s
