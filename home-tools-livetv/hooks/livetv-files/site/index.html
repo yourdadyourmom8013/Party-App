@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Live TV">
+<meta name="theme-color" content="#b45309">
+<meta name="livetv-version" content="0.1.0">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app-0.1.0.css">
+<title>Live TV</title>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <h1 id="title">Guide</h1>
+    <button type="button" class="dotbtn" id="statusdot" aria-label="Status"><span class="dot" id="dot"></span></button>
+  </header>
+  <div id="banner" class="banner hidden" role="status"></div>
+  <section id="v-guide" class="view">
+    <div class="wrap">
+      <div class="searchrow"><input type="search" id="q" placeholder="Search channels and shows" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" maxlength="100" aria-label="Search channels and shows"></div>
+      <div class="chips" id="chips" role="tablist" aria-label="Filters"></div>
+      <div id="guide-out" aria-live="polite"><p class="small">Loading&hellip;</p></div>
+      <button type="button" id="more" class="wide hidden">Show more channels</button>
+    </div>
+  </section>
+  <section id="v-ask" class="view hidden">
+    <div class="wrap">
+      <p class="lead">Ask about what&rsquo;s on, in your own words.</p>
+      <div class="askrow"><textarea id="askq" rows="2" maxlength="200" placeholder="Which channel has the football game tonight?" aria-label="Your question"></textarea></div>
+      <button type="button" class="primary wide" id="askbtn">Ask</button>
+      <div class="examples" id="examples"></div>
+      <div id="ask-note" class="note hidden"></div>
+      <div id="ask-out" aria-live="polite"></div>
+    </div>
+  </section>
+  <section id="v-favs" class="view hidden">
+    <div class="wrap"><div id="favs-out"><p class="small">Loading&hellip;</p></div></div>
+  </section>
+  <section id="v-status" class="view hidden">
+    <div class="wrap"><div id="status-out"><p class="small">Loading&hellip;</p></div></div>
+  </section>
+  <nav class="tabs" id="tabs">
+    <button type="button" data-tab="guide" class="on">Guide</button>
+    <button type="button" data-tab="ask">Ask</button>
+    <button type="button" data-tab="favs">Favorites</button>
+    <button type="button" data-tab="status">Status</button>
+  </nav>
+</div>
+<div id="pin" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="pin-title">
+  <div class="panel">
+    <h2 id="pin-title">Enter your PIN</h2>
+    <p class="small">You only need to do this once on this phone.</p>
+    <input type="password" id="pin-input" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" aria-label="PIN">
+    <p id="pin-err" class="err hidden" role="alert"></p>
+    <button type="button" class="primary wide" id="pin-go">Open</button>
+  </div>
+</div>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="/app-0.1.0.js"></script>
+</body>
+</html>

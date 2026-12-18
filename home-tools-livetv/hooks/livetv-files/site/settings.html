@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#b45309">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app-0.1.0.css">
+<title>Live TV Helper &middot; Settings</title>
+</head>
+<body class="page">
+<div class="wrap">
+  <p><a href="/" class="back">&larr; Back to the guide</a></p>
+  <h1>Settings</h1>
+  <p class="small">Only you can open this page (it is behind your Umbrel sign-in). Saved details are never shown again. They appear as <b>https://[redacted]</b>. To change one, type the new one; leave a box empty to keep what&rsquo;s saved.</p>
+
+  <form id="pform" class="card form" autocomplete="off" novalidate>
+    <h2>Your IPTV provider</h2>
+    <p id="saved" class="small"></p>
+    <fieldset class="modes">
+      <legend>How does your provider give you the channels?</legend>
+      <label><input type="radio" name="mode" value="m3u" checked> Playlist link (M3U), plus a TV guide link if you have one</label>
+      <label><input type="radio" name="mode" value="xtream"> Xtream login (server, user name, password)</label>
+    </fieldset>
+    <div id="m3u-fields">
+      <label for="m3u_url">Playlist link (M3U)</label>
+      <input type="url" id="m3u_url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2000">
+      <label for="xmltv_url">TV guide link (XMLTV or EPG), optional</label>
+      <input type="url" id="xmltv_url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2000">
+      <label class="check"><input type="checkbox" id="clear_xmltv"> Remove the saved TV guide link</label>
+    </div>
+    <div id="xt-fields" class="hidden">
+      <label for="server">Server address (for example http://provider-address:8080)</label>
+      <input type="url" id="server" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2000">
+      <label for="username">User name</label>
+      <input type="text" id="username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200">
+      <label for="password">Password</label>
+      <input type="password" id="password" autocomplete="new-password" maxlength="200">
+    </div>
+    <p id="perr" class="err hidden" role="alert"></p>
+    <button type="submit" class="primary wide" id="psave">Save provider</button>
+    <div class="row2">
+      <button type="button" id="ptest">Test connection</button>
+      <button type="button" id="prefresh">Refresh guide now</button>
+    </div>
+    <p id="pmsg" class="small" role="status"></p>
+  </form>
+
+  <div class="card form">
+    <h2>Refresh the guide</h2>
+    <label for="hours">Every</label>
+    <select id="hours"><option value="6">6 hours</option><option value="12">12 hours (suggested)</option><option value="24">24 hours</option></select>
+    <p id="hmsg" class="small" role="status"></p>
+  </div>
+
+  <div class="card form">
+    <h2>Phone PIN (optional)</h2>
+    <p class="small">Tailscale already keeps strangers out. A PIN stops someone using a family phone from opening this app. Each phone asks for it once.</p>
+    <p id="pinstate" class="small"></p>
+    <label for="newpin">New PIN (4 to 8 digits)</label>
+    <input type="password" id="newpin" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password">
+    <div class="row2">
+      <button type="button" id="pinset" class="primary">Set PIN</button>
+      <button type="button" id="pinoff">Turn PIN off</button>
+    </div>
+    <p id="pinmsg" class="small" role="status"></p>
+  </div>
+
+  <div class="card form">
+    <h2>AI helper</h2>
+    <p id="aistate" class="small">Checking&hellip;</p>
+    <p class="small">The Ask tab uses only your Umbrel&rsquo;s own Ollama app, the same model as the Family app. Nothing is sent to the internet. If it&rsquo;s busy or off, the app uses the standard search.</p>
+  </div>
+
+  <div class="card form danger">
+    <h2>Forget my provider details</h2>
+    <p class="small">Removes the saved provider details from the Umbrel. Your favorites stay. The guide stops refreshing until you add a provider again.</p>
+    <button type="button" id="forget">Forget provider details</button>
+    <p id="fmsg" class="small" role="status"></p>
+  </div>
+  <p class="small center">Live TV Helper <span id="ver">0.1.0</span></p>
+</div>
+<script src="/settings-0.1.0.js"></script>
+</body>
+</html>

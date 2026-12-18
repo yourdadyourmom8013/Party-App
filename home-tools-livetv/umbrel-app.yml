@@ -1,0 +1,36 @@
+manifestVersion: 1
+id: home-tools-livetv
+storage:
+  dataRoot: data
+category: media
+name: Live TV Helper
+version: "0.1.0"
+tagline: Search your IPTV provider's TV guide and check the provider is working, privately
+description: >-
+  Live TV Helper searches your own IPTV provider's channel list and TV guide (What's on now, Up next, Sports,
+  News, Movies, Kids and your Favorites), answers plain questions like "which channel has the football game
+  tonight?" using your Umbrel's own Ollama app (nothing is sent to the internet), and quietly checks that the
+  provider and the guide are working. It never plays or relays video: keep watching in IPTV Smarters.
+
+
+  Your provider details are typed into this app's Settings page (the Open button here) and are never shown
+  again, only as https://[redacted]. Phone address: give it one with Tailscale Serve (https, its own port),
+  then Share > Add to Home Screen.
+developer: Justin
+website: ""
+dependencies:
+  - ollama
+repo: https://github.com/yourdadyourmom8013/Party-App
+support: https://github.com/yourdadyourmom8013/Party-App/issues
+icon: https://raw.githubusercontent.com/yourdadyourmom8013/Party-App/main/home-tools-livetv/icon.png
+gallery: []
+port: 8797
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+releaseNotes: >-
+  0.1.0: first version. Search channels and shows, filter chips (On now, Up next, Sports, News, Movies, Kids,
+  Favorites, All channels), Ask in plain English (local AI with a standard-search fallback), favorites, and a
+  Status page that checks the guide, the provider, the AI helper, storage and the nightly safety copy.
+submitter: Justin
+submission: https://github.com/yourdadyourmom8013/Party-App
