@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "1.4.0"
+version: "1.5.0"
 tagline: A private chat with a watch party, band finder, shared videos and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a YouTube video you can watch at the
@@ -27,9 +27,10 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Shared phone videos are now temporary: they are removed from your Umbrel when you tap End watch,
-  when you start something else, and in any case after 24 hours. The limit per video is now 10 GB.
-  New "What we watched" list: the title, who shared it, the date and time, the site and the link
-  (text only, kept on each phone). Includes Find, scenes, Together mode and TV mode from 1.3.0.
+  New Audience mode for live shows (off until you turn it on): the concert plays on a big screen
+  over a crowd that matches the venue (club, theater, arena, Red Rocks style amphitheater, festival,
+  beach...), with stage lights and a night or day sky. Tap Join the crowd and you two stand in the
+  front row, cut out from your cameras right on your phones (or shown by initials). Includes the
+  1.4.1 Find fix.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App
