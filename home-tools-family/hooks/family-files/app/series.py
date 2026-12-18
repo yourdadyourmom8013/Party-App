@@ -74,9 +74,9 @@ def plus_days(day, n):
 def insert_event(conn, eid, tpl, day, end_day, sid, n, now):
     return conn.execute(
         "INSERT OR IGNORE INTO events (id, title, note, day, start_time, end_time, for_user, created_by, created, updated, end_day, "
-        "alert, visible_to, series_id, occ_n) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "alert, visible_to, series_id, occ_n, alerts_more) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (eid, tpl["title"], tpl.get("note", ""), day, tpl.get("start_time"), tpl.get("end_time"), tpl.get("for_user"),
-         tpl["created_by"], now, now, end_day, tpl.get("alert"), tpl.get("visible_to"), sid, n)).rowcount == 1
+         tpl["created_by"], now, now, end_day, tpl.get("alert"), tpl.get("visible_to"), sid, n, tpl.get("alerts_more"))).rowcount == 1
 
 
 def fill_events(conn, s, now, first_id=None):

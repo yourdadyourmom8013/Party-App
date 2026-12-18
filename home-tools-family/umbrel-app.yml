@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.7.0"
+version: "0.8.0"
 tagline: Private family chat, calendar, reminders and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,13 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.8.0: a calendar event can have up to 3 alerts (for example 1 day before, 1 hour before and 15 minutes before),
+  with "+ Add another reminder" and remove buttons. Existing events keep their one alert. Messages you write while your
+  phone can't reach the Umbrel (for example Tailscale off) stay on the phone marked "waiting to send", with the time you
+  wrote them, and send by themselves when the connection is back. They appear in the chat where they were written, with
+  that date and time, and a small "Arrived later" note. Chats show a day label when the day changes. A checked copy of
+  the database is saved before the update; nothing is removed by the update itself.
+
   0.7.0: pick several days for an event or reminder (for example Dec 3, 9 and 17), a range of days (Dec 20 to 24),
   or a mix of both, right on a calendar made for the phone. More ways to repeat: every day, every weekday, chosen
   weekdays (Mon/Wed/Fri), every few days or weeks, every month on a date or on a position (the 2nd Tuesday, the last

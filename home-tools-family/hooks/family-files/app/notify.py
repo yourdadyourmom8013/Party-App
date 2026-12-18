@@ -216,6 +216,60 @@ def send_to_user(conn, lock, uid, kind, payload, skip_open=True):
     return sent, failed, skipped
 
 
+
+# 0.8.0: messages that waited on a phone (written clearly before they reached the Umbrel) are announced together.
+# A phone that was offline sends its waiting messages one after another when it reconnects; instead of one push per
+# message, the pushes for one chat are gathered for CATCHUP_WAIT_S and sent as ONE notification ("3 earlier messages
+# from Katie"). Messages written normally are announced at once, exactly as before.
+BACKDATED_S = c.env_int("BACKDATED_S", 120)
+CATCHUP_WAIT_S = float(os.environ.get("CATCHUP_WAIT_S", "8"))
+_CATCHUP = {}   # chat tag -> {"items": [(uid, sender name, text or None)], "timer": Timer}
+_CLOCK = threading.Lock()
+
+
+def backdated(written, received):
+    return written is not None and received - written >= BACKDATED_S
+
+
+def chat_catchup(uids, tag, sender, texts, plain_title, private):
+    """Queue one back-dated message's pushes. texts: {uid: text if that person sees previews else None}."""
+    with _CLOCK:
+        st = _CATCHUP.get(tag)
+        if not st:
+            st = _CATCHUP[tag] = {"items": [], "timer": None}
+            t = threading.Timer(CATCHUP_WAIT_S, _flush_catchup, (tag,))
+            t.daemon = True
+            st["timer"] = t
+            t.start()
+        for uid in uids:
+            st["items"].append((uid, sender, texts.get(uid), plain_title, private))
+
+
+def _flush_catchup(tag):
+    with _CLOCK:
+        st = _CATCHUP.pop(tag, None)
+    if not st:
+        return
+    per = {}
+    for uid, sender, text, plain_title, private in st["items"]:
+        per.setdefault(uid, []).append((sender, text, plain_title))
+    for uid, items in per.items():
+        if len(items) == 1:
+            sender, text, plain_title = items[0]
+            payload = {"t": "chat", "title": plain_title, "body": text if text is not None else
+                       (f"New private message from {sender}" if tag != "chat" else f"New message from {sender}"),
+                       "url": "/#chat", "tag": tag}
+        else:
+            names = []
+            for sender, _t, _p in items:
+                if sender not in names:
+                    names.append(sender)
+            who = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+            shown = [t for _s, t, _p in items if t is not None]
+            body = f"{len(items)} earlier messages from {who}" + (f". Last: \u201c{shown[-1]}\u201d" if len(shown) == len(items) else "")
+            payload = {"t": "chat", "title": "Family chat" if tag == "chat" else "Private chat", "body": body, "url": "/#chat", "tag": tag}
+        enqueue([uid], "chat", payload)
+
 def enqueue(uids, kind, payload):
     for uid in uids:
         try:
@@ -311,31 +365,54 @@ def alert_fire(day, start, alert):
     return c.et_ts(d.isoformat(), ALLDAY_ALERT)
 
 
+def alert_list(alert, more):
+    """0.8.0: all of an event's alerts, #1 first. #1 is the old "alert" column; #2 and #3 are in alerts_more (JSON).
+    "none" means no alert. Repeats are dropped."""
+    first = alert if alert in ALERTS else ALERT_DEFAULT
+    out = [] if first == "none" else [first]
+    if more and first != "none":
+        try:
+            extra = json.loads(more)
+        except ValueError:
+            extra = []
+        for a in extra if isinstance(extra, list) else []:
+            if a in ALERT_MIN and a not in out and len(out) < MAX_ALERTS:
+                out.append(a)
+    return out or ["none"]
+
+
+MAX_ALERTS = 3
+
+
 def event_alerts(conn, lock):
+    """Alerts before events start. 0.8.0: each event can have up to 3 (for example 1 day, 1 hour and 15 minutes before).
+    Each one goes off on its own time, only to people who can see the event. If two alerts of one event would go off at
+    the same moment, or one was already sent for that moment, only one notification is sent (claimed by the moment)."""
     now = c.now()
     today = c.eastern(now).date()
     lo, hi = (today - datetime.timedelta(days=1)).isoformat(), (today + datetime.timedelta(days=2)).isoformat()
     out = []
     with lock:
-        rows = conn.execute("SELECT id, title, day, end_day, start_time, alert, visible_to, updated FROM events "
+        rows = conn.execute("SELECT id, title, day, end_day, start_time, alert, visible_to, updated, alerts_more FROM events "
                             "WHERE deleted_at IS NULL AND day BETWEEN ? AND ?", (lo, hi)).fetchall()
-        for eid, title, day, end_day, start, alert, vis, updated in rows:
-            fire = alert_fire(day, start, alert)
-            if fire is None or fire > now:
-                continue
-            if fire < updated - 5:
-                continue  # made or moved after its alert time: no surprise alert for something you just typed
-            if now - fire > LATE_OK_S:
-                continue
-            if not claim(conn, "event", eid, f"{int(fire)}"):
-                continue
-            ev_day = datetime.date.fromisoformat(day)
-            rel = {0: "Today", 1: "Tomorrow"}.get((ev_day - today).days, fmt_when(day, None))
-            body = f"{title[:100]}: {rel}" + (f", {fmt_when(day, start).split(', ', 1)[1]}" if start else "")
-            if end_day and end_day > day:
-                body += f" (until {fmt_when(end_day, None)})"
-            out.append((audience(conn, vis), {"t": "alert", "title": "Coming up", "body": body,
-                                              "url": "/#calendar", "tag": "al-" + eid}))
+        for eid, title, day, end_day, start, alert, vis, updated, more in rows:
+            for a in alert_list(alert, more):
+                fire = alert_fire(day, start, a)
+                if fire is None or fire > now:
+                    continue
+                if fire < updated - 5:
+                    continue  # made or moved after its alert time: no surprise alert for something you just typed
+                if now - fire > LATE_OK_S:
+                    continue
+                if not claim(conn, "event", eid, f"{int(fire)}"):
+                    continue
+                ev_day = datetime.date.fromisoformat(day)
+                rel = {0: "Today", 1: "Tomorrow"}.get((ev_day - today).days, fmt_when(day, None))
+                body = f"{title[:100]}: {rel}" + (f", {fmt_when(day, start).split(', ', 1)[1]}" if start else "")
+                if end_day and end_day > day:
+                    body += f" (until {fmt_when(end_day, None)})"
+                out.append((audience(conn, vis), {"t": "alert", "title": "Coming up", "body": body,
+                                                  "url": "/#calendar", "tag": "al-" + eid}))
         conn.commit()
     return out
 

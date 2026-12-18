@@ -176,3 +176,11 @@ input.num { width: 4.5rem; padding: .55rem .6rem; border: 1px solid var(--line);
 .askbox button { width: 100%; min-height: 2.9rem; }
 .askbox .askq { margin: 0 0 .3rem; font-weight: 600; }
 input[type=date], input[type=time], input[type=text], textarea, select { font-size: 16px; }   /* 16px: iPhone doesn't zoom in on tap */
+/* 0.8.0: up to 3 alerts per event; chat day labels; messages waiting to send; messages that arrived later */
+.alertrow { display: flex; align-items: center; gap: .5rem; margin: .25rem 0; }
+.alertrow select { flex: 1 1 auto; min-height: 2.75rem; }
+.alertrow .alertx { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.75rem; }
+.alertadd { min-height: 2.75rem; margin: .25rem 0; }
+.chatday { align-self: center; text-align: center; margin: .8rem auto .3rem; font-size: .8rem; font-weight: 600; color: var(--muted); }
+.msg .late { font-size: .75rem; color: var(--muted); margin-top: .15rem; font-style: italic; }
+.msg.pending .who .wait { font-style: italic; }

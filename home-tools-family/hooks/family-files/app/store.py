@@ -148,6 +148,18 @@ CREATE TABLE IF NOT EXISTS series (
 CREATE INDEX IF NOT EXISTS events_series ON events (series_id);
 CREATE INDEX IF NOT EXISTS reminders_series ON reminders (series_id)
 """,
+    # 0.8.0: up to 3 alerts per calendar event, and messages that waited on a phone while Tailscale was off.
+    # ADD-ONLY: three new nullable columns, no new table, nothing rewritten.
+    # - events.alerts_more: alerts #2 and #3 as a JSON list (for example '["15m","1d"]'). Alert #1 stays in the old
+    #   "alert" column, so an existing event keeps its single alert as alert #1 and the 0.7.0 code still reads it.
+    # - messages.written / room_messages.written: when the message was written on the phone (clamped), for messages that
+    #   waited to send. "created" stays the time the Umbrel received it. NULL = written when received (every old message).
+    # The 0.7.0 code ignores all three (tested with the 0.8.1 rollback).
+    8: """
+ALTER TABLE events ADD COLUMN alerts_more TEXT;
+ALTER TABLE messages ADD COLUMN written REAL;
+ALTER TABLE room_messages ADD COLUMN written REAL
+""",
 }
 LATEST = max(MIGRATIONS)
 

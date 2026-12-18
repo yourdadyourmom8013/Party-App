@@ -658,12 +658,48 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------------- chat
     def msg_rows(self, rows):
+        # 0.8.0: "created" stays the time the Umbrel received the message (older phones show and sort by it).
+        # "written" is when it was written on the phone (= created unless it waited to send); "received" = created.
         return [{"seq": r[0], "id": r[1], "user_id": r[2], "name": r[3] or "Someone", "body": r[4],
                  "image": (f"/api/images/{r[5]}.jpg" if r[5] else None), "w": r[6], "h": r[7], "created": r[8],
-                 "sys": bool(r[9]), "gif": (len(r) > 10 and r[10] == "gif")}
+                 "sys": bool(r[9]), "gif": (len(r) > 10 and r[10] == "gif"),
+                 "written": (r[11] if len(r) > 11 and r[11] is not None else r[8]), "received": r[8]}
                 for r in rows]
 
-    MSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind FROM messages m "
+    # ---- 0.8.0: the time a message was written on the phone, sent by the phone as "written" (epoch seconds).
+    # Sanity limits: never later than the time it arrived (a phone clock a little ahead is fine), never more than
+    # 7 days earlier. Missing or unreadable = arrived now. Older phones don't send it.
+    WRITTEN_MAX_AGE_S = 7 * 86400
+
+    def read_written(self, data, received):
+        v = data.get("written")
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        if v != v or v in (float("inf"), float("-inf")):
+            return None
+        v = min(v, received)
+        v = max(v, received - self.WRITTEN_MAX_AGE_S)
+        return v if received - v >= 1 else None   # written just now: nothing to remember
+
+    def chat_notify(self, others, previews, sender, body, what, written, received, room=None):
+        """Chat pushes. Back-dated messages (written 2+ minutes before they arrived) are gathered into one push per chat."""
+        tag = "room-" + room if room else "chat"
+        title = f"{sender} (private)" if room else sender
+        text = (body[:120] + ("…" if len(body) > 120 else "")) if body else what
+        if notify.backdated(written, received):
+            notify.chat_catchup(others, tag, sender, {uid: (text if uid in previews else None) for uid in others}, title, bool(room))
+            return
+        for uid in others:
+            notify.enqueue([uid], "chat", {"t": "chat", "title": title,
+                                           "body": text if uid in previews else
+                                           (f"New private message from {sender}" if room else f"New message from {sender}"),
+                                           "url": "/#chat", "tag": tag})
+
+    MSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind, m.written FROM messages m "
                "LEFT JOIN users u ON u.id = m.user_id LEFT JOIN images i ON i.id = m.image_id ")
 
     # ---------------------------------------------------------------- delete for everyone / disappearing messages (0.4.0)
@@ -772,22 +808,20 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(400, "picture-not-found")
             if not body and not image_id:
                 raise HttpError(400, "empty-message")
-            fresh = conn.execute("INSERT OR IGNORE INTO messages (id, user_id, body, image_id, created) VALUES (?, ?, ?, ?, ?)",
-                                 (mid, user["id"], body, image_id, c.now())).rowcount == 1
+            now = c.now()
+            written = self.read_written(data, now)
+            fresh = conn.execute("INSERT OR IGNORE INTO messages (id, user_id, body, image_id, created, written) VALUES (?, ?, ?, ?, ?, ?)",
+                                 (mid, user["id"], body, image_id, now, written)).rowcount == 1
             conn.commit()
-            row = conn.execute("SELECT seq, created FROM messages WHERE id = ?", (mid,)).fetchone()
+            row = conn.execute("SELECT seq, created, written FROM messages WHERE id = ?", (mid,)).fetchone()
             seq = row[0]
             others = [r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0 AND id != ?", (user["id"],)).fetchall()]
             previews = {r[0] for r in conn.execute("SELECT user_id FROM notify_prefs WHERE preview = 1").fetchall()}
             what = self.picture_word(conn, image_id)
         bump()
         if fresh:  # a retried send (same id) never notifies twice
-            for uid in others:
-                text = (body[:120] + ("…" if len(body) > 120 else "")) if body else what
-                notify.enqueue([uid], "chat", {"t": "chat", "title": user["name"],
-                                               "body": text if uid in previews else f"New message from {user['name']}",
-                                               "url": "/#chat", "tag": "chat"})
-        return self.send(200, {"ok": True, "id": mid, "seq": seq})
+            self.chat_notify(others, previews, user["name"], body, what, written, now)
+        return self.send(200, {"ok": True, "id": mid, "seq": seq, "written": row[2] if row[2] is not None else row[1], "received": row[1]})
 
     # ---------------------------------------------------------------- pictures
     def image_post(self):
@@ -993,13 +1027,14 @@ class Handler(BaseHTTPRequestHandler):
                  "all_day": r[4] is None, "for_user": r[6], "for_name": r[7], "created_by": r[8], "by_name": r[9],
                  "updated": r[10], "end_day": r[11] if r[11] and r[11] > r[3] else None,
                  "alert": r[12] if r[12] in notify.ALERTS else notify.ALERT_DEFAULT}
+            e["alerts"] = notify.alert_list(r[12], r[16] if len(r) > 16 else None)   # 0.8.0: up to 3, #1 first
             e.update(self.vis_out(r[13], names))
             e.update(self.series_out(r[14], r[15], smap or {}))
             out.append(e)
         return out
 
     EVENT_SQL = ("SELECT e.id, e.title, e.note, e.day, e.start_time, e.end_time, e.for_user, fu.name, e.created_by, cu.name, "
-                 "e.updated, e.end_day, e.alert, e.visible_to, e.series_id, e.occ_n FROM events e LEFT JOIN users fu ON fu.id = e.for_user "
+                 "e.updated, e.end_day, e.alert, e.visible_to, e.series_id, e.occ_n, e.alerts_more FROM events e LEFT JOIN users fu ON fu.id = e.for_user "
                  "LEFT JOIN users cu ON cu.id = e.created_by ")
     # an event overlaps [from, to] and this person can see it
     EVENT_WHERE = ("e.deleted_at IS NULL AND e.day <= ? AND COALESCE(e.end_day, e.day) >= ? "
@@ -1032,8 +1067,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def seen_event(self, conn, eid, user):
         """The event row if this person can see it; otherwise 404 (we don't even say it exists).
-        (deleted_at, visible_to, created_by, alert, end_day, series_id, occ_n, day)"""
-        row = conn.execute("SELECT deleted_at, visible_to, created_by, alert, end_day, series_id, occ_n, day FROM events WHERE id = ?",
+        (deleted_at, visible_to, created_by, alert, end_day, series_id, occ_n, day, alerts_more)"""
+        row = conn.execute("SELECT deleted_at, visible_to, created_by, alert, end_day, series_id, occ_n, day, alerts_more FROM events WHERE id = ?",
                            (eid,)).fetchone() if ID_RE.match(eid) else None
         if row and row[1] and ("," + user["id"] + ",") not in row[1]:
             raise HttpError(404, "no-such-event")
@@ -1143,6 +1178,21 @@ class Handler(BaseHTTPRequestHandler):
         alert = data.get("alert")
         if alert is not None and alert not in notify.ALERTS:
             raise HttpError(400, "bad-alert")
+        # 0.8.0: "alerts" = up to 3 alerts, e.g. ["1d", "1h", "15m"]. #1 goes in the old "alert" column, the rest in
+        # alerts_more. A phone with the older page sends only "alert": then #1 changes and alerts #2/#3 stay as they were
+        # (or go if it picks "None").
+        alerts_in = data.get("alerts")
+        if alerts_in is not None:
+            if not isinstance(alerts_in, list) or len(alerts_in) > notify.MAX_ALERTS or any(a not in notify.ALERTS for a in alerts_in):
+                raise HttpError(400, "bad-alert")
+            chosen = []
+            for a in alerts_in:
+                if a != "none" and a not in chosen:
+                    chosen.append(a)
+            alert, more_new = (chosen[0] if chosen else "none"), (json.dumps(chosen[1:]) if len(chosen) > 1 else None)
+            more_set = True
+        else:
+            more_new, more_set = None, alert == "none"
         rule = self.read_rule(data, day)
         if rule not in (None, self.KEEP) and len(spans) > 1:
             raise HttpError(400, "repeat-needs-one-date")
@@ -1167,7 +1217,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 vis_s = None if vis is self.KEEP else notify.vis_store(vis)
             tpl = {"title": title, "note": note, "start_time": start, "end_time": end, "for_user": for_user,
-                   "alert": alert or (row[3] if row else None) or notify.ALERT_DEFAULT, "visible_to": vis_s, "created_by": creator}
+                   "alert": alert or (row[3] if row else None) or notify.ALERT_DEFAULT, "visible_to": vis_s, "created_by": creator,
+                   "alerts_more": more_new if more_set else (row[8] if row else None)}
+            if tpl["alert"] == "none":
+                tpl["alerts_more"] = None
+            more_val = tpl["alerts_more"]
             s = series.get(conn, row[5]) if row else None
             if row and s and len(spans) > 1:
                 raise HttpError(400, "one-date-when-editing-series")
@@ -1180,9 +1234,9 @@ class Handler(BaseHTTPRequestHandler):
 
             def update_row(rid, d, e, sid=self.KEEP, n=None):
                 conn.execute("UPDATE events SET title = ?, note = ?, day = ?, start_time = ?, end_time = ?, for_user = ?, "
-                             "end_day = ?, alert = COALESCE(?, alert), visible_to = ?, updated = ?" +
+                             "end_day = ?, alert = COALESCE(?, alert), alerts_more = ?, visible_to = ?, updated = ?" +
                              ("" if sid is self.KEEP else ", series_id = ?, occ_n = ?") + " WHERE id = ?",
-                             (title, note, d, start, end, for_user, e, alert, vis_s, now) + (() if sid is self.KEEP else (sid, n)) + (rid,))
+                             (title, note, d, start, end, for_user, e, alert, more_val, vis_s, now) + (() if sid is self.KEEP else (sid, n)) + (rid,))
 
             def new_series(first_id, first_exists):
                 """Several dates or a repeat, starting with first_id (already a row, or to be made)."""
@@ -1215,9 +1269,9 @@ class Handler(BaseHTTPRequestHandler):
                     eid = "e-" + uuid.uuid4().hex
                 if len(spans) == 1 and rule in (None, self.KEEP):
                     isnew = conn.execute("INSERT OR IGNORE INTO events (id, title, note, day, start_time, end_time, for_user, created_by, "
-                                         "created, updated, end_day, alert, visible_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                         "created, updated, end_day, alert, visible_to, alerts_more) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                          (eid, title, note, day, start, end, for_user, user["id"], now, now, end_day,
-                                          alert or notify.ALERT_DEFAULT, vis_s)).rowcount == 1
+                                          alert or notify.ALERT_DEFAULT, vis_s, more_val)).rowcount == 1
                     ids = [eid]
                 else:
                     new_series(eid, False)
@@ -1234,8 +1288,8 @@ class Handler(BaseHTTPRequestHandler):
                 if scope == "future":
                     # the same change for the later dates of the group (each keeps its own date)
                     conn.execute("UPDATE events SET title = ?, note = ?, start_time = ?, end_time = ?, for_user = ?, alert = COALESCE(?, alert), "
-                                 "visible_to = ?, updated = ? WHERE series_id = ? AND id != ? AND deleted_at IS NULL AND day >= ? AND " + self.EVENT_SEEN,
-                                 (title, note, start, end, for_user, alert, vis_s, now, s["id"], eid, row[7], uid_s))
+                                 "alerts_more = ?, visible_to = ?, updated = ? WHERE series_id = ? AND id != ? AND deleted_at IS NULL AND day >= ? AND " + self.EVENT_SEEN,
+                                 (title, note, start, end, for_user, alert, more_val, vis_s, now, s["id"], eid, row[7], uid_s))
                     s["tpl"] = tpl
                     series.save(conn, s, now)
                 ids = [eid]
@@ -1761,7 +1815,7 @@ class Handler(BaseHTTPRequestHandler):
         bump()
         return self.send(200, {"ok": True, "room": room})
 
-    RMSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind FROM room_messages m "
+    RMSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind, m.written FROM room_messages m "
                 "LEFT JOIN users u ON u.id = m.user_id LEFT JOIN images i ON i.id = m.image_id ")
 
     def room_msgs_get(self):
@@ -1800,22 +1854,21 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(400, "empty-message")
             if conn.execute("SELECT 1 FROM messages WHERE id = ?", (mid,)).fetchone():
                 mid = "m-" + uuid.uuid4().hex
-            fresh = conn.execute("INSERT OR IGNORE INTO room_messages (id, room_id, user_id, body, image_id, created) VALUES (?, ?, ?, ?, ?, ?)",
-                                 (mid, room, user["id"], body, image_id, c.now())).rowcount == 1
+            now = c.now()
+            written = self.read_written(data, now)
+            fresh = conn.execute("INSERT OR IGNORE INTO room_messages (id, room_id, user_id, body, image_id, created, written) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                 (mid, room, user["id"], body, image_id, now, written)).rowcount == 1
             conn.commit()
-            seq = conn.execute("SELECT seq FROM room_messages WHERE id = ?", (mid,)).fetchone()[0]
+            row = conn.execute("SELECT seq, created, written FROM room_messages WHERE id = ?", (mid,)).fetchone()
+            seq = row[0]
             act = set(notify.active_ids(conn))
             others = [r[0] for r in conn.execute("SELECT user_id FROM room_members WHERE room_id = ? AND user_id != ?", (room, user["id"])).fetchall() if r[0] in act]
             previews = notify.previews_on(conn)
             what = self.picture_word(conn, image_id)
         bump()
         if fresh:
-            for uid in others:
-                text = (body[:120] + ("…" if len(body) > 120 else "")) if body else what
-                notify.enqueue([uid], "chat", {"t": "chat", "title": f"{user['name']} (private)",
-                                               "body": text if uid in previews else f"New private message from {user['name']}",
-                                               "url": "/#chat", "tag": "room-" + room})
-        return self.send(200, {"ok": True, "id": mid, "seq": seq})
+            self.chat_notify(others, previews, user["name"], body, what, written, now, room)
+        return self.send(200, {"ok": True, "id": mid, "seq": seq, "written": row[2] if row[2] is not None else row[1], "received": row[1]})
 
     # ---------------------------------------------------------------- reactions, read receipts, GIFs (0.5.0)
     # Same privacy rule as the messages themselves: the family chat is for every signed-in person, a private chat only
