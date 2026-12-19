@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "1.8.0"
+version: "1.8.2"
 tagline: A private chat with a watch party, band finder, shared videos and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a YouTube video you can watch at the
@@ -27,10 +27,9 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  1.8.0: Reactions on photo messages, encrypted file sharing in chat (PDFs, documents,
-  videos up to 50 MB), chat now opens reliably at the bottom even after photos load,
-  simplified menus (Video, Watch, ☰ menu; single + attach button; cleaner Watch screen
-  with Find inside Watch; collapsible Settings with Erase Key tucked safely at the bottom),
-  and a Join the crowd toggle switch on the Watch screen that starts cameras automatically.
+  1.8.2: Fixes Settings collapsible sections so every section expands to full height
+  with no clipping (Live TV paste box, Save, Refresh, Import .m3u, and Clear playlist
+  all visible and reachable; collapsed subtitles no longer overlap), and adds Save photo,
+  Copy, and Share to the photo press-and-hold and ⋯ menu.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App
