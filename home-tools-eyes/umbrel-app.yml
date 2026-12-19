@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "1.8.2"
+version: "1.9.0"
 tagline: A private chat with a watch party, band finder, shared videos and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a YouTube video you can watch at the
@@ -27,7 +27,7 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  1.8.2: Fixes Settings collapsible sections so every section expands to full height
+  1.9.0: Chat and Watch are separate tabs; the show keeps playing when you switch; one watch stage with the crowd and faces on top of it.
   with no clipping (Live TV paste box, Save, Refresh, Import .m3u, and Clear playlist
   all visible and reachable; collapsed subtitles no longer overlap), and adds Save photo,
   Copy, and Share to the photo press-and-hold and ⋯ menu.
