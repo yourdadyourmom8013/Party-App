@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.0.0"
+version: "2.1.0"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,9 +27,11 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  2.0.0: Shared Live TV through Justin's Umbrel (in-app HLS playback over Tailscale, no VLC needed, credentials stay on the Umbrel);
-  faces now stay visible on top of the Watch stage and survive tab switches; remote video reconnects automatically instead of flashing black;
-  fixed garbled channel names (UTF-8 / HD badges); plain message when VLC is not installed; automatic new-version reload prompt;
-  date/time and connected/playing stamps in chat for videos, live TV, and video calls.
-submitter: Justin
-submission: https://github.com/yourdadyourmom8013/Party-App
+  Version 2.1.0:
+  - Never auto-calls: tapping Join the crowd, switching venues (Arena, Amphitheater, etc.), or starting Live TV / videos / music never starts a video call automatically.
+  - Solo or shared playback: choose "Just me (this phone only)" or "Watch with friend" for Live TV, videos, and music; tap "Invite" later to share, or tap "Join friend's game/video/music" when a shared stream is already running.
+  - Crowd Cam fixes: local camera only unless already in a call, opaque backdrop so the live game never bleeds through, and venue switching reloads the selected crowd scene immediately.
+  - Full screen button for Live TV and Watch (native iPhone fullscreen for HLS/file video, with CSS fallback and Exit full screen button).
+  - Removed "My phone's M3U" and VLC options: Justin's Umbrel Live TV is now the single live source and legacy phone M3U data is cleared on upgrade.
+  - Notifications fix: "Turn on" no longer hangs on Working.../Asking... and gives clear plain-language messages on iPhone if something blocks setup.
+  - Chat polish: moved the "•••" message-options button outside chat bubbles (left of yours, right of friend's, 44px tap target) so it never overlaps text or photos, and added double-tap on messages/photos to open the reaction picker without iOS zoom.
