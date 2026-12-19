@@ -1,7 +1,7 @@
 // server/push-server.mjs
 import { createServer } from "node:http";
-import { chmodSync, existsSync as existsSync2, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join3 } from "node:path";
+import { chmodSync, existsSync as existsSync3, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join4 } from "node:path";
 
 // server/webpush.mjs
 import {
@@ -801,6 +801,143 @@ function createPhotoStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {}
   };
 }
 
+// server/file-core.mjs
+import { randomBytes as randomBytes4 } from "node:crypto";
+import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join3 } from "node:path";
+var MAX_FILE_BYTES = 525e5;
+var FILE_ID = /^[0-9a-f]{32}$/;
+function createFileStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {}) {
+  const dir = join3(dataDir, "files");
+  const indexFile = join3(dir, "index.json");
+  const tickets = /* @__PURE__ */ new Map();
+  let index = {};
+  try {
+    index = JSON.parse(readFileSync3(indexFile, "utf8")) || {};
+  } catch {
+    index = {};
+  }
+  const save = () => {
+    mkdirSync3(dir, { recursive: true });
+    const tmp = indexFile + ".tmp";
+    writeFileSync3(tmp, JSON.stringify(index), { mode: 384 });
+    renameSync3(tmp, indexFile);
+  };
+  const filePath = (id) => join3(dir, id + ".enc");
+  return {
+    ticket(owner, input) {
+      const size = Number(input?.size);
+      if (!Number.isInteger(size) || size <= 0) return { ok: false, error: "That file is empty." };
+      if (size > MAX_FILE_BYTES) return { ok: false, error: "That file is too big (50 MB at most)." };
+      for (const [k, v] of tickets) if (v.until < now()) tickets.delete(k);
+      const id = randomBytes4(16).toString("hex");
+      const ticket = randomBytes4(16).toString("hex");
+      tickets.set(ticket, { id, owner, size, until: now() + 15 * 60 * 1e3 });
+      return { ok: true, id, ticket };
+    },
+    receive(ticket, req) {
+      const t = tickets.get(ticket);
+      if (!t || t.until < now()) {
+        tickets.delete(ticket);
+        return Promise.resolve({ ok: false, status: 404, error: "That upload expired. Try sending the file again." });
+      }
+      tickets.delete(ticket);
+      mkdirSync3(dir, { recursive: true });
+      const tmp = filePath(t.id) + ".part";
+      const out = createWriteStream3(tmp, { mode: 384 });
+      let received = 0;
+      let aborted = false;
+      return new Promise((resolve) => {
+        const fail = (status, error) => {
+          if (aborted) return;
+          aborted = true;
+          out.destroy();
+          try {
+            unlinkSync3(tmp);
+          } catch {
+          }
+          resolve({ ok: false, status, error });
+        };
+        req.on("data", (chunk) => {
+          received += chunk.length;
+          if (received > MAX_FILE_BYTES) {
+            req.destroy();
+            fail(413, "That file is too big (50 MB at most).");
+            return;
+          }
+          if (!aborted) out.write(chunk);
+        });
+        req.on("error", () => fail(400, "The upload was interrupted."));
+        req.on("aborted", () => fail(400, "The upload was interrupted."));
+        req.on("end", () => {
+          if (aborted) return;
+          out.end(() => {
+            if (aborted) return;
+            if (received <= 0) {
+              fail(400, "That file is empty.");
+              return;
+            }
+            try {
+              renameSync3(tmp, filePath(t.id));
+              index[t.id] = { owner: t.owner, size: received, at: now() };
+              save();
+              resolve({ ok: true, id: t.id, size: received });
+            } catch {
+              fail(500, "Could not save the file on the Umbrel.");
+            }
+          });
+        });
+      });
+    },
+    serve(id, req, res) {
+      if (!FILE_ID.test(id) || !index[id]) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      const p = filePath(id);
+      if (!existsSync2(p)) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      const st = statSync3(p);
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": st.size,
+        "Cache-Control": "private, max-age=604800",
+        "X-Content-Type-Options": "nosniff"
+      });
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      createReadStream3(p).pipe(res);
+    },
+    // Optional sweep: only removes files if maxAgeMs > 0 (OFF by default).
+    sweep() {
+      if (!maxAgeMs || maxAgeMs <= 0) return { removed: 0 };
+      const cutoff = now() - maxAgeMs;
+      let removed = 0;
+      for (const [id, meta] of Object.entries(index)) {
+        if (meta.at < cutoff) {
+          try {
+            unlinkSync3(filePath(id));
+          } catch {
+          }
+          delete index[id];
+          removed += 1;
+        }
+      }
+      if (removed) save();
+      return { removed };
+    },
+    stats() {
+      return { count: Object.keys(index).length, expiryEnabled: Boolean(maxAgeMs > 0) };
+    }
+  };
+}
+
 // server/push-core.mjs
 import { createHash } from "node:crypto";
 
@@ -921,7 +1058,7 @@ function createHasher(hashCons, info = {}) {
   Object.assign(hashC, info);
   return Object.freeze(hashC);
 }
-function randomBytes4(bytesLength = 32) {
+function randomBytes5(bytesLength = 32) {
   const cr = typeof globalThis === "object" ? globalThis.crypto : null;
   if (typeof cr?.getRandomValues !== "function")
     throw new Error("crypto.getRandomValues must be defined");
@@ -2452,7 +2589,7 @@ function challenge(...args) {
 function schnorrGetPublicKey(secretKey) {
   return schnorrGetExtPubKey(secretKey).bytes;
 }
-function schnorrSign(message, secretKey, auxRand = randomBytes4(32)) {
+function schnorrSign(message, secretKey, auxRand = randomBytes5(32)) {
   const { Fn } = Pointk1;
   const m = abytes(message, void 0, "message");
   const { bytes: px, scalar: d } = schnorrGetExtPubKey(secretKey);
@@ -2494,7 +2631,7 @@ function schnorrVerify(signature, message, publicKey) {
 var schnorr = /* @__PURE__ */ (() => {
   const size = 32;
   const seedLength = 48;
-  const randomSecretKey = (seed = randomBytes4(seedLength)) => {
+  const randomSecretKey = (seed = randomBytes5(seedLength)) => {
     return mapHashToField(seed, secp256k1_CURVE.n);
   };
   return {
@@ -2739,6 +2876,7 @@ function startPushServer({
   searchBase = process.env.EYES_PUSH_TEST_SEARCH_BASE || "",
   mediaOptions = {},
   photoOptions = {},
+  fileOptions = {},
   log = (line) => console.log(`[eyes-push] ${line}`)
 } = {}) {
   let writable = true;
@@ -2747,6 +2885,8 @@ function startPushServer({
   const media = createMediaStore(dataDir, mediaOptions);
   const photoExpiryDays = Number(process.env.EYES_PHOTO_EXPIRY_DAYS || 0);
   const photos = createPhotoStore(dataDir, { maxAgeMs: photoExpiryDays > 0 ? photoExpiryDays * 86400 * 1e3 : 0, ...photoOptions });
+  const fileExpiryDays = Number(process.env.EYES_FILE_EXPIRY_DAYS || 0);
+  const files = createFileStore(dataDir, { maxAgeMs: fileExpiryDays > 0 ? fileExpiryDays * 86400 * 1e3 : 0, ...fileOptions });
   const runSweep = () => {
     try {
       const r = media.sweep();
@@ -2758,17 +2898,17 @@ function startPushServer({
   const sweepTimer = setInterval(runSweep, mediaOptions.sweepEveryMs || SWEEP_EVERY_MS);
   sweepTimer.unref?.();
   const searchSent = /* @__PURE__ */ new Map();
-  const keyFile = join3(dataDir, "vapid.json");
+  const keyFile = join4(dataDir, "vapid.json");
   let subsLocked = false;
-  const subsFile = join3(dataDir, "subscriptions.json");
+  const subsFile = join4(dataDir, "subscriptions.json");
   function save(file, value) {
     if (file === subsFile && subsLocked) return false;
     try {
-      mkdirSync3(dataDir, { recursive: true });
+      mkdirSync4(dataDir, { recursive: true });
       const temp = `${file}.tmp`;
-      writeFileSync3(temp, JSON.stringify(value), { mode: 384 });
+      writeFileSync4(temp, JSON.stringify(value), { mode: 384 });
       chmodSync(temp, 384);
-      renameSync3(temp, file);
+      renameSync4(temp, file);
       writable = true;
       return true;
     } catch {
@@ -2780,7 +2920,7 @@ function startPushServer({
   function load(file) {
     let text;
     try {
-      text = readFileSync3(file, "utf8");
+      text = readFileSync4(file, "utf8");
     } catch (error) {
       if (error.code === "ENOENT") return { missing: true };
       return { unreadable: true };
@@ -2885,6 +3025,17 @@ function startPushServer({
         reply(res, result.ok ? 200 : result.status, result.ok ? { ok: true, id: result.id } : { error: result.error });
         return;
       }
+      const fileMatch = /^\/push\/file\/([0-9a-f]{32})$/.exec(path);
+      if ((req.method === "GET" || req.method === "HEAD") && fileMatch) {
+        files.serve(fileMatch[1], req, res);
+        return;
+      }
+      const fileUploadMatch = /^\/push\/file-upload\/([0-9a-f]{32})$/.exec(path);
+      if (req.method === "PUT" && fileUploadMatch) {
+        const result = await files.receive(fileUploadMatch[1], req);
+        reply(res, result.ok ? 200 : result.status, result.ok ? { ok: true, id: result.id } : { error: result.error });
+        return;
+      }
       const mediaMatch = /^\/push\/media\/([0-9a-f]{32})$/.exec(path);
       if ((req.method === "GET" || req.method === "HEAD") && mediaMatch) {
         media.serve(mediaMatch[1], req, res);
@@ -2908,7 +3059,7 @@ function startPushServer({
         reply(res, 404, { error: "not found" });
         return;
       }
-      if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket"].includes(path)) {
+      if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket"].includes(path)) {
         reply(res, 404, { error: "not found" });
         return;
       }
@@ -2978,6 +3129,11 @@ function startPushServer({
       }
       if (path === "/push/photo-ticket") {
         const result = photos.ticket(me, input);
+        reply(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (path === "/push/file-ticket") {
+        const result = files.ticket(me, input);
         reply(res, result.ok ? 200 : 400, result);
         return;
       }
@@ -3094,8 +3250,8 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
   if (isRoot) {
     [uid, gid] = runAs.split(":").map(Number);
     if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid === 0) throw new Error("EYES_PUSH_RUN_AS must be a non-root uid:gid");
-    attempt("create the data folder", () => mkdirSync3(dataDir, { recursive: true }));
-    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join3(dataDir, name))]) {
+    attempt("create the data folder", () => mkdirSync4(dataDir, { recursive: true }));
+    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join4(dataDir, name))]) {
       const info = owned(path);
       if (!info || info.link) continue;
       if (info.uid !== uid || info.gid !== gid) attempt(`give ${path === dataDir ? "the data folder" : "a data file"} to uid ${uid}`, () => lchownSync(path, uid, gid));
@@ -3106,7 +3262,7 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
     if (process.getuid() === 0) warn("still running as root");
   }
   const me = typeof process.getuid === "function" ? process.getuid() : null;
-  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join3(dataDir, name), 384])]) {
+  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join4(dataDir, name), 384])]) {
     const info = owned(path);
     if (!info || info.link) continue;
     if (me !== null && info.uid !== me) {
