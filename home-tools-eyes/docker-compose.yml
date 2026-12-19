@@ -1,10 +1,8 @@
 version: "3.7"
 
-# Eyes 1.1.0. The website, nginx settings, relay settings and the notification
-# helper live in the "hooks/eyes-files" folder because Umbrel's Update button
-# only refreshes docker-compose.yml, umbrel-app.yml and the hooks folder.
-# Nothing in hooks/eyes-files is a hook script; Umbrel only runs files named
-# like pre-start or post-update that are executable.
+# Jam Band Boy Band 2.0.0. The website, nginx settings, relay settings, notification
+# helper, and shared Live TV stream relay live in "hooks/eyes-files" because Umbrel's
+# Update button refreshes docker-compose.yml, umbrel-app.yml and the hooks folder.
 
 services:
   app_proxy:
@@ -20,6 +18,7 @@ services:
     depends_on:
       - relay
       - push
+      - stream
     # Loopback only. Tailscale Serve points at this. It is not reachable from the home network.
     ports:
       - "127.0.0.1:8790:80"
@@ -61,3 +60,22 @@ services:
     volumes:
       - ${APP_DATA_DIR}/hooks/eyes-files/push:/app:ro
       - ${APP_DATA_DIR}/data/push:/data
+
+  stream:
+    # 2.0.0: Shared Live TV HLS relay (internal Docker network only, no host ports).
+    # Pulls Justin's chosen channel on the Umbrel and serves HLS privately over Tailscale
+    # through the existing web nginx container at /stream/. Segments live only in RAM tmpfs.
+    image: node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
+    restart: on-failure
+    command: ["sh", "-c", "command -v ffmpeg >/dev/null 2>&1 || apk add --no-cache ffmpeg; exec node /app/stream-server.mjs"]
+    environment:
+      EYES_STREAM_PORT: "8091"
+      EYES_STREAM_DATA: /data
+      EYES_STREAM_TMP: /tmp/eyes-hls
+    tmpfs:
+      - /tmp/eyes-hls:size=128m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${APP_DATA_DIR}/hooks/eyes-files/stream:/app:ro
+      - ${APP_DATA_DIR}/data/stream:/data

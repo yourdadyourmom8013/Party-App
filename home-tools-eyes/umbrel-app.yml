@@ -4,13 +4,13 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "1.9.0"
-tagline: A private chat with a watch party, band finder, shared videos and scenes
+version: "2.0.0"
+tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
-  Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a YouTube video you can watch at the
-  same time. Messages are sealed on each phone before they leave. This app only hands out the pages and keeps a small
-  private relay of its own, plus a small notification helper that asks Apple to wake a phone ("new message from
-  ..."). It never sees keys or readable messages.
+  Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
+  Messages are sealed on each phone before they leave. This app hands out the pages, keeps a small private relay,
+  sends push wakeups, and (when set up by the owner) relays a Live TV channel to both phones over Tailscale so
+  you can watch sports together in sync without VLC or sharing playlist credentials.
 
 
   Open it on each iPhone from your private Tailscale address (give it one with Tailscale Serve), then use Share >
@@ -27,9 +27,9 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  1.9.0: Chat and Watch are separate tabs; the show keeps playing when you switch; one watch stage with the crowd and faces on top of it.
-  with no clipping (Live TV paste box, Save, Refresh, Import .m3u, and Clear playlist
-  all visible and reachable; collapsed subtitles no longer overlap), and adds Save photo,
-  Copy, and Share to the photo press-and-hold and ⋯ menu.
+  2.0.0: Shared Live TV through Justin's Umbrel (in-app HLS playback over Tailscale, no VLC needed, credentials stay on the Umbrel);
+  faces now stay visible on top of the Watch stage and survive tab switches; remote video reconnects automatically instead of flashing black;
+  fixed garbled channel names (UTF-8 / HD badges); plain message when VLC is not installed; automatic new-version reload prompt;
+  date/time and connected/playing stamps in chat for videos, live TV, and video calls.
 submitter: Justin
 submission: https://github.com/yourdadyourmom8013/Party-App

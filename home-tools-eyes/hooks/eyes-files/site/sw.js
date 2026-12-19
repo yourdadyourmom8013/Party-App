@@ -1,8 +1,8 @@
 /* Generated. Caches the app pages only — not YouTube, not Rumble, not relays, not messages.
    Also shows notifications. A push only says "message", "video" or "call" and who it is from;
    the name comes from this phone, and message text is never in a notification. */
-const CACHE = "eyes-shell-1.9.0-fa939126c5a1";
-const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-D63dMRgW.css","./assets/index-DvFISiT6.js","./assets/vision_bundle-BNDHIB94.js"];
+const CACHE = "eyes-shell-2.0.0-199177c28a3d";
+const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-BPuDIg2L.css","./assets/index-nHmiGAsG.js","./assets/vision_bundle-BNDHIB94.js"];
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -27,21 +27,39 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
   let url;
   try { url = new URL(request.url); } catch { return; }
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.endsWith('/sw.js')) return;
-  if (url.pathname.includes('/push/') || url.pathname.includes('/relay')) return;
+  if (url.pathname.endsWith('/sw.js') || url.pathname.endsWith('/version.json')) return;
+  if (url.pathname.includes('/push/') || url.pathname.includes('/relay') || url.pathname.includes('/stream/')) return;
+  // 2.0.0: Network-first for HTML navigations so phones always pick up updates immediately
+  if (request.mode === 'navigate' || url.pathname.endsWith('/index.html') || url.pathname.endsWith('/')) {
+    event.respondWith((async () => {
+      try {
+        const fresh = await fetch(request, { cache: 'no-cache' });
+        if (fresh && fresh.ok) {
+          const cache = await caches.open(CACHE);
+          cache.put(new URL('./index.html', self.registration.scope), fresh.clone()).catch(() => {});
+          return fresh;
+        }
+      } catch { /* offline fallback below */ }
+      const index = await caches.match(new URL('./index.html', self.registration.scope), { ignoreSearch: true });
+      return index || fetch(request);
+    })());
+    return;
+  }
   event.respondWith((async () => {
     const cached = await caches.match(request, { ignoreSearch: true });
     if (cached) return cached;
-    if (request.mode === 'navigate') {
-      const index = await caches.match(new URL('./index.html', self.registration.scope), { ignoreSearch: true });
-      if (index) return index;
-    }
     return fetch(request);
   })());
 });

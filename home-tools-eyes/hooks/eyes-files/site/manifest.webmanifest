@@ -1,7 +1,7 @@
 {
   "name": "Jam Band Boy Band",
   "short_name": "Boy Band",
-  "description": "A private chat for two people, with a YouTube and Rumble watch party.",
+  "description": "A private chat for two people, with a YouTube, Rumble and Live TV watch party.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
