@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.1.0"
+version: "2.2.0"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,13 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 2.2.0:
+  - The Video call button moved from the top bar (right next to the Watch tab) into the menu, as "Video call <friend>", and asks "Call <friend>?" with Call and Cancel before ringing.
+  - "Watch alone" and "Watch with <friend>" buttons replace the "Watch together" button and the start-choice popup (Live TV channels, Find a show results, pasted links, chat links). "Watch alone" tells the friend nothing except a quiet "is watching alone" banner with "Ask to join".
+  - Ask to join: the watcher sees "<friend> wants to join" with Accept and Decline. Decline offers quick reasons; the asker sees "<friend> can’t right now: <reason>". Requests time out after 2 minutes. Never starts a call.
+  - Watching alone keeps the same crowd, Join the crowd, and scene options; Live TV now also has the Scene controls under More.
+  - Find a show: the "Open" link now says where it goes ("Open in YouTube app", "Open in Apple Music", etc.). Free sources are listed before Apple Music, and Apple Music results say "needs subscription".
+
   Version 2.1.0:
   - Never auto-calls: tapping Join the crowd, switching venues (Arena, Amphitheater, etc.), or starting Live TV / videos / music never starts a video call automatically.
   - Solo or shared playback: choose "Just me (this phone only)" or "Watch with friend" for Live TV, videos, and music; tap "Invite" later to share, or tap "Join friend's game/video/music" when a shared stream is already running.
