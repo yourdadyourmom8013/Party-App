@@ -1369,6 +1369,15 @@ function createCaretakerLog(dataDir, { now = () => Date.now() } = {}) {
       return true;
     },
     needsYou: () => ({ ...data.needsYou }),
+    // 2.4.4: remember which parts are down on disk, so a restart of the helper doesn't lose
+    // the "came back" entry or leave "Needs you" stuck after the part recovers.
+    openDown: () => ({ ...data.openDown || {} }),
+    setOpenDown(part, info) {
+      data.openDown = { ...data.openDown || {} };
+      if (info) data.openDown[part] = info;
+      else delete data.openDown[part];
+      save();
+    },
     setNeedsYou(part, on) {
       if (on) data.needsYou[part] = now();
       else delete data.needsYou[part];
@@ -1417,11 +1426,23 @@ function createHealthLoop({
     } catch {
       ok = false;
     }
+    if (!p.restored) {
+      p.restored = true;
+      const saved = log.openDown()[key];
+      const legacy = !saved && log.needsYou()[key] ? { since: Number(log.needsYou()[key]) || now() } : null;
+      const resume = saved || legacy;
+      if (resume && !p.down) {
+        p.down = true;
+        p.downSince = Number(resume.since) || now();
+        p.selfHealed = Boolean(resume.selfHealed);
+      }
+    }
     if (!ok) {
       p.fails += 1;
       if (p.fails >= failThreshold && !p.down) {
         p.down = true;
         p.downSince = now();
+        log.setOpenDown(key, { since: p.downSince, selfHealed: false });
         log.add(key + "-down", key === "stream" ? "Boy Band's Live TV helper stopped answering. I'm watching for it to come back." : "Boy Band's message relay stopped answering. Messages may be delayed until it comes back.", "problem");
       }
       if (p.down && now() - p.downSince > 5 * 60 * 1e3) {
@@ -1442,6 +1463,7 @@ function createHealthLoop({
       const text = key === "stream" ? "Boy Band's Live TV helper stopped answering and came back on its own" + (p.selfHealed ? " after restarting itself" : "") + " (after about " + secs + " s). Everything's fine now." : "Boy Band's message relay stopped answering and came back (after about " + secs + " s). Everything's fine now.";
       log.add(key + "-back", text, "fixed");
       p.selfHealed = false;
+      log.setOpenDown(key, null);
       await alert(key + "-back", text);
     }
   }
@@ -1464,7 +1486,10 @@ function createHealthLoop({
   return {
     tick,
     noteSelfRestart(key) {
-      if (parts[key]) parts[key].selfHealed = true;
+      if (!parts[key]) return;
+      parts[key].selfHealed = true;
+      const saved = log.openDown()[key];
+      if (saved) log.setOpenDown(key, { ...saved, selfHealed: true });
     },
     start() {
       if (timer) return;
