@@ -7,10 +7,10 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Family">
 <meta name="theme-color" content="#1f7a35">
-<meta name="family-version" content="0.8.0">
+<meta name="family-version" content="0.9.0">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-192.png">
-<link rel="stylesheet" href="/app-0.8.0.css">
+<link rel="stylesheet" href="/app-0.9.0.css">
 <title>Family</title>
 </head>
 <body>
@@ -37,15 +37,20 @@
   </section>
   <section id="v-calendar" class="view hidden">
     <div class="wrap">
-      <div class="row monthbar"><button class="link" id="mprev" aria-label="Previous month">&#8249;</button><h2 id="mname">Calendar</h2><button class="link" id="mnext" aria-label="Next month">&#8250;</button><button class="primary" id="addevent">Add</button></div>
+      <div class="row monthbar"><button class="link" id="mprev" aria-label="Previous month">&#8249;</button><h2 id="mname">Calendar</h2><button class="link" id="mnext" aria-label="Next month">&#8250;</button><button class="primary" id="addevent">+ Event</button><button class="secondary" id="addtodo">+ To-do</button></div>
+      <div class="row caltools"><button class="link" id="showdone">Show done</button></div>
       <div class="month" id="mgrid"></div>
       <div id="elist"><p class="small">Loading the calendar&hellip;</p></div>
     </div>
   </section>
-  <section id="v-reminders" class="view hidden">
+  <section id="v-notes" class="view hidden">
     <div class="wrap">
-      <div class="row"><button class="primary" id="addrem">Add a reminder</button><button class="link" id="showdone">Show done</button></div>
-      <div id="rlist"><p class="small">Loading reminders&hellip;</p></div>
+      <div class="row notesbar">
+        <input type="search" id="notesearch" placeholder="Search notes…" autocomplete="off" aria-label="Search notes">
+        <button class="primary" id="addnote">+ Note</button>
+      </div>
+      <div class="folders" id="nfolders"></div>
+      <div id="nlist"><p class="small">Loading notes&hellip;</p></div>
     </div>
   </section>
   <section id="v-grocery" class="view hidden">
@@ -62,12 +67,12 @@
     <button data-tab="today" class="on">Today</button>
     <button data-tab="chat">Chat</button>
     <button data-tab="calendar">Calendar</button>
-    <button data-tab="reminders">Reminders</button>
+    <button data-tab="notes">Notes</button>
     <button data-tab="grocery">Groceries</button>
   </nav>
 </div>
 <div class="sheet hidden" id="sheet"><div class="panel" id="panel"></div></div>
 <script src="/boot.js"></script>
-<script src="/app-0.8.0.js"></script>
+<script src="/app-0.9.0.js"></script>
 </body>
 </html>

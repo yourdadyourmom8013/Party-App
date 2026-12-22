@@ -91,6 +91,8 @@ def erase(conn, table, chat_id, rows):
                 used = conn.execute("SELECT 1 FROM room_messages WHERE image_id = ? LIMIT 1", (iid,)).fetchone()
             if not used and "gifs" in have:
                 used = conn.execute("SELECT 1 FROM gifs WHERE image_id = ? LIMIT 1", (iid,)).fetchone()
+            if not used and "note_images" in have:
+                used = conn.execute("SELECT 1 FROM note_images WHERE image_id = ? LIMIT 1", (iid,)).fetchone()
             if used:
                 continue
             img = conn.execute("SELECT sha256 FROM images WHERE id = ?", (iid,)).fetchone()
@@ -137,6 +139,8 @@ def erase_collection_gif(conn, gif_id):
         used = conn.execute("SELECT 1 FROM messages WHERE image_id = ? LIMIT 1", (iid,)).fetchone()
         if not used and "room_messages" in have:
             used = conn.execute("SELECT 1 FROM room_messages WHERE image_id = ? LIMIT 1", (iid,)).fetchone()
+        if not used and "note_images" in have:
+            used = conn.execute("SELECT 1 FROM note_images WHERE image_id = ? LIMIT 1", (iid,)).fetchone()
         if not used:
             img = conn.execute("SELECT sha256 FROM images WHERE id = ?", (iid,)).fetchone()
             conn.execute("DELETE FROM images WHERE id = ?", (iid,))
@@ -181,6 +185,10 @@ def sweep_item_reactions(conn):
         conds.append("(kind = 'reminder' AND NOT EXISTS (SELECT 1 FROM reminders r WHERE r.id = item_id AND r.deleted_at IS NULL))")
     if "grocery" in have:
         conds.append("(kind = 'grocery' AND NOT EXISTS (SELECT 1 FROM grocery g WHERE g.id = item_id AND g.archived_at IS NULL))")
+    if "calendar_todos" in have:
+        conds.append("(kind = 'todo' AND NOT EXISTS (SELECT 1 FROM calendar_todos t WHERE t.id = item_id AND t.deleted_at IS NULL))")
+    if "notes" in have:
+        conds.append("(kind = 'note' AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.id = item_id AND n.deleted_at IS NULL))")
     if not conds:
         return 0
     where = " OR ".join(conds)

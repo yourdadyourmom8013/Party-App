@@ -431,15 +431,15 @@ def reminder_nags(conn, lock):
     out = []
     with lock:
         rows = conn.execute("SELECT id, title, nag, nag_last, notified_at, scope, assignee, created_by, visible_to, due_ts "
-                            "FROM reminders WHERE done_at IS NULL AND deleted_at IS NULL AND notified_at IS NOT NULL "
+                            "FROM calendar_todos WHERE done_at IS NULL AND deleted_at IS NULL AND notified_at IS NOT NULL "
                             "AND nag IN ('15m', '1h', '1d') AND due_ts <= ?", (now,)).fetchall()
         for rid, title, nag, last, told, scope, assignee, creator, vis, due_ts in rows:
             since = max(last or 0, told or 0, due_ts)
             if now - since < NAG_S[nag]:
                 continue
-            conn.execute("UPDATE reminders SET nag_last = ? WHERE id = ?", (now, rid))
+            conn.execute("UPDATE calendar_todos SET nag_last = ? WHERE id = ?", (now, rid))
             out.append((reminder_audience(conn, scope, assignee, creator, vis),
-                        {"t": "reminder", "title": "Still to do", "body": title[:120], "url": "/#reminders", "tag": "rem-" + rid}))
+                        {"t": "reminder", "title": "Still to do", "body": title[:120], "url": "/#calendar", "tag": "todo-" + rid}))
         conn.commit()
     return out
 
@@ -484,15 +484,15 @@ def due_reminders(conn, lock):
     now = c.now()
     out = []
     with lock:
-        rows = conn.execute("SELECT id, title, due_day, due_time, scope, assignee, created_by, due_ts, visible_to FROM reminders "
+        rows = conn.execute("SELECT id, title, due_day, due_time, scope, assignee, created_by, due_ts, visible_to FROM calendar_todos "
                             "WHERE done_at IS NULL AND deleted_at IS NULL AND notified_at IS NULL AND due_ts <= ?", (now,)).fetchall()
         for rid, title, day, tm, scope, assignee, creator, due_ts, vis in rows:
-            conn.execute("UPDATE reminders SET notified_at = ? WHERE id = ?", (now, rid))
+            conn.execute("UPDATE calendar_todos SET notified_at = ? WHERE id = ?", (now, rid))
             if now - due_ts > 12 * 3600:
                 continue  # long overdue (e.g. the Umbrel was off): don't wake anyone for it now
             who = reminder_audience(conn, scope, assignee, creator, vis)
-            out.append((who, {"t": "reminder", "title": "Reminder", "body": title[:120] + (" (due " + fmt_when(day, tm) + ")" if tm else ""),
-                              "url": "/#reminders", "tag": "rem-" + rid}))
+            out.append((who, {"t": "reminder", "title": "To-do due", "body": title[:120] + (" (due " + fmt_when(day, tm) + ")" if tm else ""),
+                              "url": "/#calendar", "tag": "todo-" + rid}))
         conn.commit()
     return out
 

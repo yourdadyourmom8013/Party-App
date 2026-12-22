@@ -418,6 +418,9 @@ class Handler(BaseHTTPRequestHandler):
     def board_retired(self):
         return self.send(410, {"error": "retired", "message": "The test board was replaced by family chat."})
 
+    def reminders_retired(self):
+        return self.send(410, {"error": "retired", "message": "Reminders moved into the Calendar as check-off to-dos."})
+
     # ---------------------------------------------------------------- auth
     def auth_check(self):
         try:
@@ -889,7 +892,12 @@ class Handler(BaseHTTPRequestHandler):
                                          or conn.execute("SELECT 1 FROM room_messages rm JOIN room_members mb ON mb.room_id = rm.room_id "
                                                          "WHERE rm.image_id = ? AND mb.user_id = ? LIMIT 1", (iid, user["id"])).fetchone()
                                          # 0.5.0: the family GIF collection is for everyone who is signed in
-                                         or conn.execute("SELECT 1 FROM gifs WHERE image_id = ? LIMIT 1", (iid,)).fetchone())
+                                         or conn.execute("SELECT 1 FROM gifs WHERE image_id = ? LIMIT 1", (iid,)).fetchone()
+                                         # 0.9.0: photos attached to a note you can see
+                                         or conn.execute("SELECT 1 FROM note_images ni JOIN notes n ON n.id = ni.note_id "
+                                                         "WHERE ni.image_id = ? AND n.deleted_at IS NULL "
+                                                         "AND (n.visible_to IS NULL OR instr(n.visible_to, ?) > 0) LIMIT 1",
+                                                         (iid, "," + user["id"] + ",")).fetchone())
         if not allowed:
             raise HttpError(404, "not-found")
         try:
@@ -1678,11 +1686,585 @@ class Handler(BaseHTTPRequestHandler):
         bump()
         return self.send(200, {"ok": True, "next_id": nxt})
 
+
+    # ---------------------------------------------------------------- 0.9.0: calendar to-dos (folded from Reminders)
+    TODO_SQL = ("SELECT r.id, r.title, r.note, r.due_day, r.end_day, r.due_time, r.scope, r.assignee, ua.name, r.created_by, uc.name, "
+                "r.done_at, ud.name, r.due_ts, r.visible_to, r.repeat, r.nag, r.series_id, r.occ_n, r.anchor_day FROM calendar_todos r "
+                "LEFT JOIN users ua ON ua.id = r.assignee LEFT JOIN users uc ON uc.id = r.created_by "
+                "LEFT JOIN users ud ON ud.id = r.done_by ")
+    VISIBLE_TODO = ("r.deleted_at IS NULL AND (CASE WHEN r.visible_to IS NOT NULL THEN instr(r.visible_to, ?) > 0 "
+                    "WHEN r.scope = 'personal' THEN r.created_by = ? ELSE 1 END) ")
+    TODO_SEEN = ("(CASE WHEN visible_to IS NOT NULL THEN instr(visible_to, ?) > 0 WHEN scope = 'personal' THEN created_by = ? ELSE 1 END)")
+    TODO_FULL = ("SELECT done_at, repeat, due_day, end_day, due_time, anchor_day, next_id, title, note, scope, assignee, "
+                 "created_by, visible_to, nag, series_id, occ_n FROM calendar_todos WHERE id = ?")
+
+    def todo_series_map(self, conn):
+        out = {}
+        for sid, rule, start in conn.execute("SELECT id, rule, start_day FROM todo_series").fetchall():
+            try:
+                out[sid] = (json.loads(rule), start)
+            except ValueError:
+                pass
+        return out
+
+    def todo_rows(self, rows, names, smap=None):
+        now = c.now()
+        out = []
+        for r in rows:
+            vis = r[14] or (notify.vis_store([r[9]]) if r[6] == "personal" else None)
+            rep = r[15] if r[15] in self.REPEATS else "none"
+            end_d = r[4] if r[4] and r[4] > r[3] else None
+            x = {"id": r[0], "title": r[1], "note": r[2], "due_day": r[3], "end_day": end_d, "due_time": r[5], "scope": r[6],
+                 "assignee": r[7], "assignee_name": r[8], "created_by": r[9], "by_name": r[10], "done": r[11] is not None,
+                 "done_name": r[12], "overdue": r[11] is None and r[13] < now and (r[5] is not None or (end_d or r[3]) < today_et()),
+                 "repeat": rep, "nag": r[16] if r[16] in self.NAGS else "off"}
+            x.update(self.vis_out(vis, names))
+            x.update(self.series_out(r[17], r[18], smap or {}, recur.legacy_rule(rep, r[3], r[19]) if not r[17] else None, r[3]))
+            out.append(x)
+        return out
+
+    def todos_get(self):
+        user, _, refresh = self.session()
+        q = self.query()
+        show = q.get("show") or "all"
+        frm = check_day(q.get("from"), "from") if q.get("from") else None
+        to = check_day(q.get("to"), "to") if q.get("to") else None
+        conn = self.conn()
+        with DB_LOCK:
+            conds = [self.VISIBLE_TODO]
+            args = list(self.rem_args(user))
+            if show == "done":
+                conds.append("r.done_at IS NOT NULL")
+            elif show == "open":
+                conds.append("r.done_at IS NULL")
+            if frm and to:
+                conds.append("r.due_day <= ? AND COALESCE(r.end_day, r.due_day) >= ?")
+                args.extend([to, frm])
+            order = "ORDER BY r.done_at DESC LIMIT 200" if show == "done" else "ORDER BY r.done_at IS NOT NULL, r.due_day, r.due_ts, r.title LIMIT 500"
+            rows = conn.execute(self.TODO_SQL + "WHERE " + " AND ".join(conds) + " " + order, tuple(args)).fetchall()
+            names = self.names(conn)
+            todos_out = self.todo_rows(rows, names, self.todo_series_map(conn))
+            rx = self.item_reacts(conn, "todo")
+            for x in todos_out:
+                if x["id"] in rx:
+                    x["rx"] = rx[x["id"]]
+        return self.send(200, {"todos": todos_out, "today": today_et(), "rev": REV[0]}, refresh)
+
+    def own_todo(self, conn, tid, user):
+        row = conn.execute("SELECT scope, created_by, deleted_at, visible_to FROM calendar_todos WHERE id = ?", (tid,)).fetchone()
+        if not row or row[2] is not None:
+            raise HttpError(404, "no-such-todo")
+        if row[3]:
+            if ("," + user["id"] + ",") not in row[3]:
+                raise HttpError(404, "no-such-todo")
+        elif row[0] == "personal" and row[1] != user["id"]:
+            raise HttpError(404, "no-such-todo")
+        return row
+
+    def insert_todo(self, conn, tid, tpl, day, end_day, sid, n, now, repeat="none"):
+        due = et_ts(day, tpl.get("due_time"))
+        ed = end_day if end_day and end_day > day else None
+        conn.execute("INSERT OR IGNORE INTO calendar_todos (id, title, note, due_day, end_day, due_time, due_ts, scope, assignee, "
+                     "created_by, created, updated, notified_at, visible_to, repeat, nag, anchor_day, series_id, occ_n) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (tid, tpl["title"], tpl.get("note", ""), day, ed, tpl.get("due_time"), due, tpl["scope"], tpl.get("assignee"),
+                      tpl["created_by"], now, now, now if due <= now else None, tpl.get("visible_to"), repeat, tpl.get("nag") or "off",
+                      int(day[8:10]), sid, n))
+
+    def todos_save(self):
+        user, _, _ = self.session()
+        data = self.read_json(16384)
+        title = clean_text(data.get("title"), 120).replace("\n", " ")
+        if not title:
+            raise HttpError(400, "empty-title")
+        spans = self.read_spans(data, "due_day", "end_day", self.MAX_REM_DAYS)
+        day, end_day = spans[0]
+        tm = check_time(data.get("due_time"), "due-time")
+        note = clean_text(data.get("note"), 1000)
+        repeat = data.get("repeat")
+        nag = data.get("nag")
+        if repeat is not None and repeat not in self.REPEATS:
+            raise HttpError(400, "bad-repeat")
+        if nag is not None and nag not in self.NAGS:
+            raise HttpError(400, "bad-nag")
+        rule = self.read_rule(data, day)
+        if rule not in (None, self.KEEP) and len(spans) > 1:
+            raise HttpError(400, "repeat-needs-one-date")
+        modern = self.is_edit_scope(data) or "rule" in data or "dates" in data
+        scope = self.read_scope(data)
+        tid = str(data.get("id") or "")
+        conn = self.conn()
+        now = c.now()
+        ids = []
+        tell = []
+        with DB_LOCK:
+            exists = ID_RE.match(tid) and conn.execute("SELECT 1 FROM calendar_todos WHERE id = ?", (tid,)).fetchone()
+            old = self.own_todo(conn, tid, user) if exists else None
+            creator = old[1] if old else user["id"]
+            assignee = str(data.get("assignee") or "") or None
+            if assignee and assignee not in self.member_ids(conn):
+                raise HttpError(400, "no-such-person")
+            vis = self.read_vis(conn, data, creator, (assignee,))
+            if vis is self.KEEP:
+                vis = notify.vis_list(old[3]) if old and old[3] else ([creator] if old and old[0] == "personal" else None)
+            if vis is not None and assignee and assignee not in vis:
+                vis = list(vis) + [assignee]
+            vis_s = notify.vis_store(vis)
+            vscope = "family" if vis_s is None else "personal"
+            extra = conn.execute("SELECT series_id, occ_n, due_day, repeat, anchor_day, nag, end_day FROM calendar_todos WHERE id = ?", (tid,)).fetchone() if old else None
+            s = series.todo_get(conn, extra[0]) if extra else None
+            tpl = {"title": title, "note": note, "due_time": tm, "scope": vscope, "assignee": assignee, "visible_to": vis_s,
+                   "nag": nag or (extra[5] if extra else None) or "off", "created_by": creator}
+            if s and len(spans) > 1:
+                raise HttpError(400, "one-date-when-editing-series")
+            if s and not modern:
+                rule, repeat = self.KEEP, None
+            if s and s["rule"].get("freq") == "dates" and rule not in (None, self.KEEP):
+                raise HttpError(400, "repeat-not-for-several-dates")
+            if s and s["rule"].get("freq") != "dates" and rule is not self.KEEP and not self.same_rule(rule, s["rule"]) and scope == "one":
+                raise HttpError(400, "repeat-change-needs-future")
+            uargs = self.rem_args(user)
+            sp_days = self.span_days(day, end_day)
+
+            def update_row(xid, d, ed, sid=self.KEEP, n=None, rep=None):
+                due2 = et_ts(d, tm)
+                ed2 = ed if ed and ed > d else None
+                conn.execute("UPDATE calendar_todos SET title = ?, note = ?, due_day = ?, end_day = ?, due_time = ?, due_ts = ?, scope = ?, "
+                             "assignee = ?, visible_to = ?, repeat = COALESCE(?, repeat), nag = COALESCE(?, nag), anchor_day = ?, "
+                             "updated = ?, nag_last = CASE WHEN due_ts != ? THEN NULL ELSE nag_last END, "
+                             "notified_at = CASE WHEN due_ts != ? AND ? > ? THEN NULL ELSE notified_at END" +
+                             ("" if sid is self.KEEP else ", series_id = ?, occ_n = ?") + " WHERE id = ?",
+                             (title, note, d, ed2, tm, due2, vscope, assignee, vis_s, rep, nag, int(d[8:10]), now, due2, due2, due2, now)
+                             + (() if sid is self.KEEP else (sid, n)) + (xid,))
+
+            def new_series(first_id, first_exists):
+                if len(spans) > 1:
+                    sid = series.todo_create(conn, {"freq": "dates"}, day, 0, tpl, creator, now, filled_n=len(spans))
+                    for i, (d, ed) in enumerate(spans):
+                        if i == 0 and first_exists:
+                            update_row(first_id, d, ed, sid, 1, "none")
+                            ids.append(first_id)
+                        else:
+                            nid = first_id if i == 0 else series.new_id("t-")
+                            self.insert_todo(conn, nid, tpl, d, ed, sid, i + 1, now)
+                            ids.append(nid)
+                    return
+                sid = series.todo_create(conn, rule, day, sp_days, tpl, creator, now, filled_n=1)
+                rep = recur.legacy_value(rule, day)
+                if first_exists:
+                    update_row(first_id, day, end_day, sid, 1, rep)
+                else:
+                    self.insert_todo(conn, first_id, tpl, day, end_day, sid, 1, now, rep)
+                ids.append(first_id)
+
+            if not old:
+                if not ID_RE.match(tid):
+                    tid = "t-" + uuid.uuid4().hex
+                if len(spans) == 1 and rule in (None, self.KEEP):
+                    self.insert_todo(conn, tid, tpl, day, end_day, None, None, now, (repeat or "none") if rule is self.KEEP else "none")
+                    ids = [tid]
+                else:
+                    new_series(tid, False)
+                tell = [u for u in notify.reminder_audience(conn, vscope, assignee, creator, vis_s) if u != user["id"]]
+            elif not s:
+                legacy = recur.legacy_rule(extra[3], extra[2], extra[4]) if extra[3] in ("daily", "weekly", "monthly") else None
+                if len(spans) == 1 and (rule is self.KEEP or rule is None or (legacy and self.same_rule(rule, legacy) and day == extra[2])):
+                    rep = repeat if rule is self.KEEP else ("none" if rule is None else None)
+                    update_row(tid, day, end_day, rep=rep)
+                    if rule is not self.KEEP and rule is not None:
+                        conn.execute("UPDATE calendar_todos SET anchor_day = ? WHERE id = ?", (extra[4], tid))
+                else:
+                    new_series(tid, True)
+                ids = ids or [tid]
+            elif s["rule"].get("freq") == "dates":
+                update_row(tid, day, end_day)
+                if scope == "future":
+                    conn.execute("UPDATE calendar_todos SET title = ?, note = ?, due_time = ?, scope = ?, assignee = ?, visible_to = ?, "
+                                 "nag = COALESCE(?, nag), updated = ? WHERE series_id = ? AND id != ? AND deleted_at IS NULL AND done_at IS NULL "
+                                 "AND due_day >= ? AND " + self.TODO_SEEN, (title, note, tm, vscope, assignee, vis_s, nag, now, s["id"], tid, extra[2]) + uargs)
+                    for xid, d in conn.execute("SELECT id, due_day FROM calendar_todos WHERE series_id = ? AND id != ? AND deleted_at IS NULL AND done_at IS NULL "
+                                               "AND due_day >= ?", (s["id"], tid, extra[2])).fetchall():
+                        due2 = et_ts(d, tm)
+                        conn.execute("UPDATE calendar_todos SET due_ts = ?, notified_at = CASE WHEN due_ts != ? AND ? > ? THEN NULL ELSE notified_at END, "
+                                     "nag_last = CASE WHEN due_ts != ? THEN NULL ELSE nag_last END WHERE id = ? AND " + self.TODO_SEEN,
+                                     (due2, due2, due2, now, due2, xid) + uargs)
+                    s["tpl"] = tpl
+                    series.todo_save(conn, s, now)
+                ids = [tid]
+            else:
+                same_plan = (rule is self.KEEP or self.same_rule(rule, s["rule"])) and day == extra[2] and sp_days == s["span_days"]
+                if scope == "one" or same_plan:
+                    update_row(tid, day, end_day)
+                    if scope == "future":
+                        s["tpl"] = tpl
+                        series.todo_save(conn, s, now)
+                else:
+                    series.todo_end(conn, s, series.plus_days(extra[2], -1), now)
+                    if rule is self.KEEP:
+                        rule = self.carry_rule(s["rule"], day)
+                    if rule is None:
+                        update_row(tid, day, end_day, None, None, "none")
+                    else:
+                        new_series(tid, True)
+                ids = ids or [tid]
+            conn.commit()
+        bump()
+        if tell:
+            when = self.when_words(spans, tm, rule if rule not in (None, self.KEEP) else None)
+            notify.enqueue(tell, "reminder", {"t": "reminder", "title": "Calendar to-do",
+                                              "body": f"{user['name']} added: {title[:90]} ({when})",
+                                              "url": "/#calendar", "tag": "todo-" + tid})
+        return self.send(200, {"ok": True, "id": tid, "ids": ids or [tid]})
+
+    def make_next_todo(self, conn, tid, r, now):
+        s = series.todo_get(conn, r[14])
+        if s and s["rule"].get("freq") != "dates":
+            if s["ended_at"]:
+                return None
+            tpl = s["tpl"]
+            n, floor = r[15] or 1, series.plus_days(today_et(), -1)
+            while True:
+                nx = recur.next_after(s["rule"], s["start_day"], n, floor)
+                if nx is None:
+                    return None
+                n, day = nx
+                if et_ts(day, tpl.get("due_time")) > now:
+                    break
+                floor = None
+            nxt = "t-" + uuid.uuid4().hex
+            ed = series.plus_days(day, s["span_days"]) if s["span_days"] else None
+            self.insert_todo(conn, nxt, tpl, day, ed, s["id"], n, now, recur.legacy_value(s["rule"], s["start_day"]))
+            return nxt
+        if s or r[1] not in ("daily", "weekly", "monthly"):
+            return None
+        day = r[2]
+        sp = self.span_days(r[2], r[3]) if r[3] else 0
+        for _ in range(1000):
+            day = self.next_due_day(day, r[1], r[5])
+            if et_ts(day, r[4]) > now:
+                break
+        nxt = "t-" + uuid.uuid4().hex
+        ed = series.plus_days(day, sp) if sp else None
+        conn.execute("INSERT INTO calendar_todos (id, title, note, due_day, end_day, due_time, due_ts, scope, assignee, created_by, "
+                     "created, updated, visible_to, repeat, nag, anchor_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (nxt, r[7], r[8], day, ed, r[4], et_ts(day, r[4]), r[9], r[10], r[11], now, now, r[12], r[1], r[13], r[5]))
+        return nxt
+
+    def todos_done(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        tid = str(data.get("id") or "")
+        conn = self.conn()
+        now = c.now()
+        nxt = None
+        with DB_LOCK:
+            self.own_todo(conn, tid, user)
+            r = conn.execute(self.TODO_FULL, (tid,)).fetchone()
+            if data.get("done", True):
+                conn.execute("UPDATE calendar_todos SET done_at = COALESCE(done_at, ?), done_by = COALESCE(done_by, ?), updated = ? "
+                             "WHERE id = ?", (now, user["id"], now, tid))
+                if r[0] is None and not r[6]:
+                    nxt = self.make_next_todo(conn, tid, r, now)
+                    if nxt:
+                        conn.execute("UPDATE calendar_todos SET next_id = ? WHERE id = ?", (nxt, tid))
+            else:
+                conn.execute("UPDATE calendar_todos SET done_at = NULL, done_by = NULL, updated = ? WHERE id = ?", (now, tid))
+                if r[6]:
+                    conn.execute("UPDATE calendar_todos SET deleted_at = ? WHERE id = ? AND done_at IS NULL AND updated = created", (now, r[6]))
+                    conn.execute("UPDATE calendar_todos SET next_id = NULL WHERE id = ?", (tid,))
+            conn.commit()
+            chatclean.sweep_item_reactions(conn)
+        bump()
+        return self.send(200, {"ok": True, "next_id": nxt})
+
+    def todos_delete(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        tid = str(data.get("id") or "")
+        scope = self.read_scope(data, ("one", "future", "all"))
+        conn = self.conn()
+        now = c.now()
+        nxt = None
+        with DB_LOCK:
+            self.own_todo(conn, tid, user)
+            r = conn.execute(self.TODO_FULL, (tid,)).fetchone()
+            conn.execute("UPDATE calendar_todos SET deleted_at = ?, updated = ? WHERE id = ?", (now, now, tid))
+            s = series.todo_get(conn, r[14])
+            if s and scope == "one" and s["rule"].get("freq") != "dates" and r[0] is None and not r[6] and self.is_edit_scope(data):
+                nxt = self.make_next_todo(conn, tid, r, now)
+            elif s and scope != "one":
+                conn.execute("UPDATE calendar_todos SET deleted_at = ?, updated = ? WHERE series_id = ? AND deleted_at IS NULL AND " + self.TODO_SEEN +
+                             (" AND done_at IS NULL AND due_day >= ?" if scope == "future" else ""),
+                             (now, now, s["id"]) + self.rem_args(user) + ((r[2],) if scope == "future" else ()))
+                series.todo_end(conn, s, series.plus_days(r[2], -1) if scope == "future" else "0000-00-00", now)
+            conn.commit()
+            chatclean.sweep_item_reactions(conn)
+        bump()
+        return self.send(200, {"ok": True, "next_id": nxt})
+
+    # ---------------------------------------------------------------- 0.9.0: Notes (iPhone Notes-style)
+    VISIBLE_NOTE = "n.deleted_at IS NULL AND (n.visible_to IS NULL OR instr(n.visible_to, ?) > 0) "
+
+    def own_note(self, conn, nid, user):
+        if not ID_RE.match(nid or ""):
+            raise HttpError(404, "no-such-note")
+        row = conn.execute("SELECT created_by, title, visible_to, deleted_at, folder_id FROM notes WHERE id = ?", (nid,)).fetchone()
+        if not row or row[3] is not None:
+            raise HttpError(404, "no-such-note")
+        if row[2] and ("," + user["id"] + ",") not in row[2]:
+            raise HttpError(404, "no-such-note")
+        return row
+
+    def note_rows(self, conn, rows, names, rx_map=None):
+        nids = [r[0] for r in rows]
+        items_by = {}
+        imgs_by = {}
+        if nids:
+            q = ",".join("?" * len(nids))
+            for it in conn.execute(f"SELECT id, note_id, pos, text, checked, checked_by, checked_at FROM note_items WHERE note_id IN ({q}) ORDER BY pos, id", nids).fetchall():
+                items_by.setdefault(it[1], []).append({
+                    "id": it[0], "text": it[3], "checked": bool(it[4]),
+                    "checked_by": names.get(it[5]) if it[5] else None, "checked_at": it[6]
+                })
+            for im in conn.execute(f"SELECT note_id, image_id FROM note_images WHERE note_id IN ({q}) ORDER BY pos, created", nids).fetchall():
+                imgs_by.setdefault(im[0], []).append(im[1])
+        out = []
+        rx_map = rx_map or {}
+        for r in rows:
+            x = {"id": r[0], "folder_id": r[1], "title": r[2], "body": r[3], "pinned": bool(r[4]),
+                 "created_by": r[6], "by_name": names.get(r[6], "Someone"),
+                 "updated_by": r[7], "updated_by_name": names.get(r[7], "Someone"),
+                 "created": r[8], "updated": r[9],
+                 "items": items_by.get(r[0], []), "images": imgs_by.get(r[0], [])}
+            x.update(self.vis_out(r[5], names))
+            if r[0] in rx_map:
+                x["rx"] = rx_map[r[0]]
+            out.append(x)
+        return out
+
+    def notes_get(self):
+        user, _, refresh = self.session()
+        q = self.query()
+        folder = (q.get("folder") or "").strip()
+        search = (q.get("q") or "").strip().lower()
+        conn = self.conn()
+        uarg = "," + user["id"] + ","
+        with DB_LOCK:
+            names = self.names(conn)
+            all_rows = conn.execute(
+                "SELECT id, folder_id, title, body, pinned, visible_to, created_by, updated_by, created, updated "
+                "FROM notes n WHERE " + self.VISIBLE_NOTE + "ORDER BY n.pinned DESC, n.updated DESC LIMIT 500",
+                (uarg,)).fetchall()
+            rx = self.item_reacts(conn, "note")
+            all_notes = self.note_rows(conn, all_rows, names, rx)
+            fcounts = {}
+            for n in all_notes:
+                if n["folder_id"]:
+                    fcounts[n["folder_id"]] = fcounts.get(n["folder_id"], 0) + 1
+            frows = conn.execute("SELECT id, name, created_by, created, updated FROM note_folders WHERE deleted_at IS NULL ORDER BY lower(name)").fetchall()
+            folders = []
+            for fid, fname, fby, fcr, fup in frows:
+                if fby == user["id"] or fcounts.get(fid, 0) > 0:
+                    folders.append({"id": fid, "name": fname, "created_by": fby, "by_name": names.get(fby, "Someone"),
+                                    "count": fcounts.get(fid, 0)})
+            notes = all_notes
+            if folder == "unfiled":
+                notes = [n for n in notes if not n["folder_id"]]
+            elif folder and folder != "all":
+                notes = [n for n in notes if n["folder_id"] == folder]
+            if search:
+                def hit(n):
+                    if search in (n["title"] or "").lower() or search in (n["body"] or "").lower():
+                        return True
+                    return any(search in (it["text"] or "").lower() for it in n["items"])
+                notes = [n for n in notes if hit(n)]
+        return self.send(200, {"folders": folders, "notes": notes, "total": len(all_notes), "rev": REV[0]}, refresh)
+
+    def notes_save(self):
+        user, _, _ = self.session()
+        data = self.read_json(65536)
+        nid = str(data.get("id") or "")
+        title = clean_text(data.get("title"), 160).replace("\n", " ")
+        body = clean_text(data.get("body"), 20000)
+        raw_items = data.get("items")
+        raw_images = data.get("images")
+        if raw_items is not None and not isinstance(raw_items, list):
+            raise HttpError(400, "bad-items")
+        if raw_images is not None and not isinstance(raw_images, list):
+            raise HttpError(400, "bad-images")
+        items = []
+        if raw_items is not None:
+            for it in raw_items[:200]:
+                if not isinstance(it, dict):
+                    continue
+                txt = clean_text(it.get("text"), 500).replace("\n", " ")
+                if not txt:
+                    continue
+                iid = str(it.get("id") or "")
+                if not ID_RE.match(iid):
+                    iid = "ni-" + uuid.uuid4().hex
+                items.append((iid, txt, 1 if it.get("checked") else 0))
+        images = []
+        if raw_images is not None:
+            seen_im = set()
+            for im in raw_images[:20]:
+                im_s = str(im or "")
+                if re.match(r"^i-[0-9a-f]{32}$", im_s) and im_s not in seen_im:
+                    seen_im.add(im_s)
+                    images.append(im_s)
+        if not title and not body and not items and not images:
+            raise HttpError(400, "empty-note")
+        folder_id = data.get("folder_id")
+        if folder_id is not None:
+            folder_id = str(folder_id).strip() or None
+        pinned_in = data.get("pinned")
+        conn = self.conn()
+        now = c.now()
+        with DB_LOCK:
+            exists = ID_RE.match(nid) and conn.execute("SELECT 1 FROM notes WHERE id = ?", (nid,)).fetchone()
+            old = self.own_note(conn, nid, user) if exists else None
+            creator = old[0] if old else user["id"]
+            if folder_id:
+                f = conn.execute("SELECT id FROM note_folders WHERE id = ? AND deleted_at IS NULL", (folder_id,)).fetchone()
+                if not f:
+                    raise HttpError(400, "no-such-folder")
+            vis = self.read_vis(conn, data, creator)
+            if vis is self.KEEP:
+                vis = notify.vis_list(old[2]) if old else [creator]
+            vis_s = notify.vis_store(vis)
+            existing_imgs = {r[0] for r in conn.execute("SELECT image_id FROM note_images WHERE note_id = ?", (nid,)).fetchall()} if old else set()
+            for im_s in images:
+                if im_s not in existing_imgs and not self.my_upload(conn, im_s, user):
+                    raise HttpError(403, "not-your-picture")
+            if not old:
+                if not ID_RE.match(nid):
+                    nid = "n-" + uuid.uuid4().hex
+                conn.execute(
+                    "INSERT INTO notes (id, folder_id, title, body, pinned, visible_to, created_by, updated_by, created, updated) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (nid, folder_id, title, body, 1 if pinned_in else 0, vis_s, creator, user["id"], now, now))
+            else:
+                fid_save = old[4] if "folder_id" not in data else folder_id
+                pin_sql = ", pinned = ?" if pinned_in is not None else ""
+                pin_args = (1 if pinned_in else 0,) if pinned_in is not None else ()
+                conn.execute(
+                    "UPDATE notes SET folder_id = ?, title = ?, body = ?, visible_to = ?, updated_by = ?, updated = ?" + pin_sql + " WHERE id = ?",
+                    (fid_save, title, body, vis_s, user["id"], now) + pin_args + (nid,))
+            if raw_items is not None:
+                prev_chk = {r[0]: (r[1], r[2], r[3]) for r in conn.execute("SELECT id, checked, checked_by, checked_at FROM note_items WHERE note_id = ?", (nid,)).fetchall()}
+                conn.execute("DELETE FROM note_items WHERE note_id = ?", (nid,))
+                for pos, (iid, txt, chk) in enumerate(items):
+                    p = prev_chk.get(iid)
+                    if chk:
+                        cby = p[1] if (p and p[0]) else user["id"]
+                        cat = p[2] if (p and p[0]) else now
+                    else:
+                        cby, cat = None, None
+                    conn.execute("INSERT INTO note_items (id, note_id, pos, text, checked, checked_by, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                 (iid, nid, pos, txt, chk, cby, cat))
+            if raw_images is not None:
+                conn.execute("DELETE FROM note_images WHERE note_id = ?", (nid,))
+                for pos, im_s in enumerate(images):
+                    conn.execute("INSERT OR IGNORE INTO note_images (note_id, image_id, pos, added_by, created) VALUES (?, ?, ?, ?, ?)",
+                                 (nid, im_s, pos, user["id"], now))
+            conn.commit()
+            names = self.names(conn)
+            row = conn.execute("SELECT id, folder_id, title, body, pinned, visible_to, created_by, updated_by, created, updated FROM notes WHERE id = ?", (nid,)).fetchone()
+            rx = self.item_reacts(conn, "note")
+            note_out = self.note_rows(conn, [row], names, rx)[0]
+        bump()
+        return self.send(200, {"ok": True, "id": nid, "note": note_out})
+
+    def notes_check(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        nid = str(data.get("note_id") or "")
+        iid = str(data.get("item_id") or "")
+        checked = bool(data.get("checked", True))
+        conn = self.conn()
+        now = c.now()
+        with DB_LOCK:
+            self.own_note(conn, nid, user)
+            cur = conn.execute("UPDATE note_items SET checked = ?, checked_by = ?, checked_at = ? WHERE id = ? AND note_id = ?",
+                               (1 if checked else 0, user["id"] if checked else None, now if checked else None, iid, nid))
+            if cur.rowcount == 0:
+                raise HttpError(404, "no-such-item")
+            conn.execute("UPDATE notes SET updated = ?, updated_by = ? WHERE id = ?", (now, user["id"], nid))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True, "checked": checked})
+
+    def notes_pin(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        nid = str(data.get("id") or "")
+        pinned = bool(data.get("pinned", True))
+        conn = self.conn()
+        now = c.now()
+        with DB_LOCK:
+            self.own_note(conn, nid, user)
+            conn.execute("UPDATE notes SET pinned = ?, updated = ?, updated_by = ? WHERE id = ?", (1 if pinned else 0, now, user["id"], nid))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True, "pinned": pinned})
+
+    def notes_delete(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        nid = str(data.get("id") or "")
+        conn = self.conn()
+        now = c.now()
+        with DB_LOCK:
+            self.own_note(conn, nid, user)
+            conn.execute("UPDATE notes SET deleted_at = ?, updated = ?, updated_by = ? WHERE id = ?", (now, now, user["id"], nid))
+            conn.commit()
+            chatclean.sweep_item_reactions(conn)
+        bump()
+        return self.send(200, {"ok": True})
+
+    def folders_save(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        fid = str(data.get("id") or "")
+        name = clean_text(data.get("name"), 60).replace("\n", " ")
+        if not name:
+            raise HttpError(400, "empty-name")
+        conn = self.conn()
+        now = c.now()
+        with DB_LOCK:
+            if ID_RE.match(fid) and conn.execute("SELECT 1 FROM note_folders WHERE id = ? AND deleted_at IS NULL", (fid,)).fetchone():
+                conn.execute("UPDATE note_folders SET name = ?, updated = ? WHERE id = ?", (name, now, fid))
+            else:
+                fid = "nf-" + uuid.uuid4().hex
+                conn.execute("INSERT INTO note_folders (id, name, created_by, created, updated) VALUES (?, ?, ?, ?, ?)",
+                             (fid, name, user["id"], now, now))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True, "id": fid, "name": name})
+
+    def folders_delete(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        fid = str(data.get("id") or "")
+        if not ID_RE.match(fid):
+            raise HttpError(404, "no-such-folder")
+        conn = self.conn()
+        now = c.now()
+        with DB_LOCK:
+            row = conn.execute("SELECT id FROM note_folders WHERE id = ? AND deleted_at IS NULL", (fid,)).fetchone()
+            if not row:
+                raise HttpError(404, "no-such-folder")
+            conn.execute("UPDATE notes SET folder_id = NULL, updated = ? WHERE folder_id = ? AND deleted_at IS NULL", (now, fid))
+            conn.execute("UPDATE note_folders SET deleted_at = ?, updated = ? WHERE id = ?", (now, now, fid))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True})
+
     # ---------------------------------------------------------------- 0.6.0: reactions on events, reminders and grocery items
     # The same six emoji as chat. Same privacy rule as the lists: you can react to, and see reactions on, only items you
     # can see (events and reminders follow "Who can see it"; groceries are for everyone signed in). The creator is told,
     # following the same "Reactions to my messages" choice as chat, and only if the creator can still see the item.
-    ITEM_WORD = {"event": "event", "reminder": "reminder", "grocery": "grocery item"}
+    ITEM_WORD = {"event": "event", "reminder": "reminder", "todo": "to-do", "note": "note", "grocery": "grocery item"}
 
     def item_reacts(self, conn, kind):
         out = {}
@@ -1697,6 +2279,16 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "event":
             v = conn.execute("SELECT visible_to FROM events WHERE id = ?", (iid,)).fetchone()
             return notify.audience(conn, v[0] if v else None)
+        if kind == "note":
+            v = conn.execute("SELECT visible_to FROM notes WHERE id = ?", (iid,)).fetchone()
+            return notify.audience(conn, v[0] if v else None)
+        if kind == "todo":
+            r = conn.execute("SELECT scope, created_by, visible_to FROM calendar_todos WHERE id = ?", (iid,)).fetchone()
+            if r and r[2]:
+                return notify.audience(conn, r[2])
+            if r and r[0] == "personal":
+                return [r[1]]
+            return notify.active_ids(conn)
         r = conn.execute("SELECT scope, created_by, visible_to FROM reminders WHERE id = ?", (iid,)).fetchone()
         if r[2]:
             return notify.audience(conn, r[2])
@@ -1714,6 +2306,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(404, "no-such-event")
             title = conn.execute("SELECT title FROM events WHERE id = ?", (iid,)).fetchone()[0]
             return row[2], title, self.item_audience(conn, "event", iid)
+        if kind == "todo":
+            row = self.own_todo(conn, iid, user)
+            title = conn.execute("SELECT title FROM calendar_todos WHERE id = ?", (iid,)).fetchone()[0]
+            return row[1], title, self.item_audience(conn, "todo", iid)
+        if kind == "note":
+            row = self.own_note(conn, iid, user)
+            title = row[1] or "note"
+            return row[0], title, self.item_audience(conn, "note", iid)
         if kind == "reminder":
             row = self.own_reminder(conn, iid, user)
             title = conn.execute("SELECT title FROM reminders WHERE id = ?", (iid,)).fetchone()[0]
@@ -1744,10 +2344,10 @@ class Handler(BaseHTTPRequestHandler):
                         and notify.claim(conn, "ireact", kind + ":" + iid, user["id"] + ":" + emo):
                     conn.commit()
                     show_text = creator in notify.previews_on(conn) and title
-                    tell = (creator, {"t": "reaction", "title": {"event": "Calendar", "reminder": "Reminders", "grocery": "Groceries"}[kind],
+                    tell = (creator, {"t": "reaction", "title": {"event": "Calendar", "todo": "Calendar", "note": "Notes", "reminder": "Reminders", "grocery": "Groceries"}[kind],
                                       "body": f"{user['name']} reacted {REACTIONS[emo]} to your {self.ITEM_WORD[kind]}"
                                               + (f": \u201c{title[:80]}{'\u2026' if len(title) > 80 else ''}\u201d" if show_text else ""),
-                                      "url": "/#" + {"event": "calendar", "reminder": "reminders", "grocery": "grocery"}[kind],
+                                      "url": "/#" + {"event": "calendar", "todo": "calendar", "note": "notes", "reminder": "reminders", "grocery": "grocery"}[kind],
                                       "tag": "react-" + kind + "-" + iid})
             else:
                 changed = chatclean.remove_item_reaction(conn, kind, iid, user["id"], emo)
@@ -2262,18 +2862,20 @@ class Handler(BaseHTTPRequestHandler):
             events = self.event_rows(conn.execute(self.EVENT_SQL + "WHERE " + self.EVENT_WHERE +
                                                   "ORDER BY e.day, e.start_time IS NOT NULL, e.start_time LIMIT 8",
                                                   (week, td, "," + user["id"] + ",")).fetchall(), names, self.series_map(conn, "event"))
-            rems = self.rem_rows(conn.execute(self.REM_SQL + "WHERE " + self.VISIBLE_REM + "AND r.done_at IS NULL AND r.due_day <= ? "
-                                              "ORDER BY r.due_ts LIMIT 10", self.rem_args(user) + (td,)).fetchall(), names, self.series_map(conn, "reminder"))
+            todos = self.todo_rows(conn.execute(self.TODO_SQL + "WHERE " + self.VISIBLE_TODO + "AND r.done_at IS NULL AND r.due_day <= ? "
+                                                "ORDER BY r.due_ts LIMIT 10", self.rem_args(user) + (td,)).fetchall(), names, self.todo_series_map(conn))
             cp = self.chat_prefs(conn, user["id"])
-            rxr = self.item_reacts(conn, "reminder")
-            for x in rems:
-                if x["id"] in rxr:
-                    x["rx"] = rxr[x["id"]]
+            rxt = self.item_reacts(conn, "todo")
+            for x in todos:
+                if x["id"] in rxt:
+                    x["rx"] = rxt[x["id"]]
+            notes_n = conn.execute("SELECT COUNT(*) FROM notes n WHERE " + self.VISIBLE_NOTE, ("," + user["id"] + ",",)).fetchone()[0]
         open_items = [i for i in items if not i["checked"]]
         return self.send(200, {"greeting": f"{greet}, {user['name']}", "date_et": c.eastern_str(c.now()).rsplit(",", 1)[0],
                                "me": user, "members": [m for m in self.members(conn) if not m["disabled"]],
                                "grocery": {"open": len(open_items), "preview": [i["text"] for i in open_items[:5]]},
-                               "chat": msgs, "events": events, "reminders_due": rems, "today": td, "chat_prefs": cp, "rev": REV[0]}, refresh)
+                               "chat": msgs, "events": events, "todos_due": todos, "reminders_due": todos, "notes_count": notes_n,
+                               "today": td, "chat_prefs": cp, "rev": REV[0]}, refresh)
 
     # ---------------------------------------------------------------- drills (test copy only)
     def drill_crash(self):
@@ -2323,10 +2925,21 @@ ROUTES = {
     ("GET", "/api/events"): Handler.events_get,
     ("POST", "/api/events"): Handler.events_save,
     ("POST", "/api/events/delete"): Handler.events_delete,
-    ("GET", "/api/reminders"): Handler.reminders_get,
-    ("POST", "/api/reminders"): Handler.reminders_save,
-    ("POST", "/api/reminders/done"): Handler.reminders_done,
-    ("POST", "/api/reminders/delete"): Handler.reminders_delete,
+    ("GET", "/api/reminders"): Handler.reminders_retired,
+    ("POST", "/api/reminders"): Handler.reminders_retired,
+    ("POST", "/api/reminders/done"): Handler.reminders_retired,
+    ("POST", "/api/reminders/delete"): Handler.reminders_retired,
+    ("GET", "/api/todos"): Handler.todos_get,
+    ("POST", "/api/todos"): Handler.todos_save,
+    ("POST", "/api/todos/done"): Handler.todos_done,
+    ("POST", "/api/todos/delete"): Handler.todos_delete,
+    ("GET", "/api/notes"): Handler.notes_get,
+    ("POST", "/api/notes"): Handler.notes_save,
+    ("POST", "/api/notes/check"): Handler.notes_check,
+    ("POST", "/api/notes/pin"): Handler.notes_pin,
+    ("POST", "/api/notes/delete"): Handler.notes_delete,
+    ("POST", "/api/notes/folders"): Handler.folders_save,
+    ("POST", "/api/notes/folders/delete"): Handler.folders_delete,
     ("GET", "/api/push/key"): Handler.push_key,
     ("POST", "/api/push/subscribe"): Handler.push_subscribe,
     ("POST", "/api/push/unsubscribe"): Handler.push_unsubscribe,

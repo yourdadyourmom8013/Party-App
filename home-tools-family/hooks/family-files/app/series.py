@@ -113,3 +113,41 @@ def topup(conn, lock):
     if added:
         c.log("api", "series_topup", rows=added)
     return added
+
+
+# ---------------------------------------------------------------- 0.9.0: calendar_todos series (todo_series table)
+def todo_create(conn, rule, start_day, span_days, tpl, created_by, now, filled_n=0):
+    sid = "ts-" + uuid.uuid4().hex
+    conn.execute("INSERT INTO todo_series (id, rule, start_day, span_days, tpl, filled_until, filled_n, created_by, created, updated) "
+                 "VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+                 (sid, json.dumps(rule, sort_keys=True), start_day, int(span_days or 0), json.dumps(tpl, sort_keys=True),
+                  filled_n, created_by, now, now))
+    return sid
+
+
+def todo_get(conn, sid):
+    if not sid:
+        return None
+    r = conn.execute("SELECT id, rule, start_day, span_days, tpl, filled_n, ended_at, filled_until FROM todo_series WHERE id = ?", (sid,)).fetchone()
+    if not r:
+        return None
+    try:
+        rule, tpl = json.loads(r[1]), json.loads(r[4] or "{}")
+    except ValueError:
+        return None
+    return {"id": r[0], "kind": "todo", "rule": rule, "start_day": r[2], "span_days": r[3] or 0, "tpl": tpl,
+            "filled_n": r[5] or 0, "ended_at": r[6], "filled_until": r[7]}
+
+
+def todo_save(conn, s, now):
+    conn.execute("UPDATE todo_series SET rule = ?, tpl = ?, filled_n = ?, ended_at = ?, filled_until = ?, updated = ? WHERE id = ?",
+                 (json.dumps(s["rule"], sort_keys=True), json.dumps(s["tpl"], sort_keys=True), s["filled_n"], s["ended_at"],
+                  s["filled_until"], now, s["id"]))
+
+
+def todo_end(conn, s, last_day, now):
+    s["ended_at"] = now
+    if last_day >= s["start_day"] and s["rule"].get("freq") != "dates":
+        s["rule"] = dict(s["rule"], end="until", until=last_day)
+        s["rule"].pop("count", None)
+    todo_save(conn, s, now)

@@ -4,8 +4,8 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.8.0"
-tagline: Private family chat, calendar, reminders and grocery list, reached only through Tailscale
+version: "0.9.0"
+tagline: Private family chat, calendar with to-dos, notes and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
   reached only through Tailscale. Version 0.3 has sign-in with one-time codes (no passwords), family chat
@@ -31,6 +31,13 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.9.0: Reminders moved into the Calendar as check-off to-dos (with dates, multi-day ranges, several dates,
+  repeats, due notifications, "remind again", "Who can see it" and reactions), and every existing reminder is
+  copied over automatically on first start while keeping the original reminders table untouched. The bottom
+  Reminders tab is replaced by Notes (built like iPhone Notes): free writing, checklists, photos, folders,
+  search, private or shared visibility, and emoji reactions on shared notes. A checked copy of the database is
+  saved before the update; nothing is removed by the update itself.
+
   0.8.0: a calendar event can have up to 3 alerts (for example 1 day before, 1 hour before and 15 minutes before),
   with "+ Add another reminder" and remove buttons. Existing events keep their one alert. Messages you write while your
   phone can't reach the Umbrel (for example Tailscale off) stay on the phone marked "waiting to send", with the time you

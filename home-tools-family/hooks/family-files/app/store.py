@@ -160,6 +160,43 @@ ALTER TABLE events ADD COLUMN alerts_more TEXT;
 ALTER TABLE messages ADD COLUMN written REAL;
 ALTER TABLE room_messages ADD COLUMN written REAL
 """,
+    # 0.9.0: Notes (folders, free writing, checklists, photos, per-note visibility, reactions) and Calendar to-dos
+    # (folding Reminders into the Calendar as check-off to-dos). ADD-ONLY: new tables only. The old "reminders" table,
+    # its "series" rows (kind='reminder'), its "item_reactions" (kind='reminder') and its "sent_alerts" (kind='nag')
+    # are kept untouched so a rollback to 0.8.0 (0.9.1) still shows every original reminder. Existing reminders are
+    # copied into calendar_todos inside the same transaction via migrate_reminders_to_todos(conn) (idempotent).
+    9: """
+CREATE TABLE IF NOT EXISTS calendar_todos (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', due_day TEXT NOT NULL, end_day TEXT,
+  due_time TEXT, due_ts REAL NOT NULL, scope TEXT NOT NULL CHECK (scope IN ('personal', 'family')), assignee TEXT,
+  created_by TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, done_at REAL, done_by TEXT,
+  notified_at REAL, deleted_at REAL, visible_to TEXT, repeat TEXT, nag TEXT, nag_last REAL, next_id TEXT,
+  anchor_day INTEGER, series_id TEXT, occ_n INTEGER, source_reminder_id TEXT);
+CREATE INDEX IF NOT EXISTS calendar_todos_due ON calendar_todos (done_at, deleted_at, due_ts);
+CREATE INDEX IF NOT EXISTS calendar_todos_day ON calendar_todos (due_day, deleted_at);
+CREATE INDEX IF NOT EXISTS calendar_todos_series ON calendar_todos (series_id);
+CREATE TABLE IF NOT EXISTS todo_series (
+  id TEXT PRIMARY KEY, rule TEXT NOT NULL, start_day TEXT NOT NULL, span_days INTEGER NOT NULL DEFAULT 0,
+  tpl TEXT NOT NULL DEFAULT '{}', filled_until TEXT, filled_n INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, ended_at REAL);
+CREATE TABLE IF NOT EXISTS note_folders (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL,
+  deleted_at REAL);
+CREATE TABLE IF NOT EXISTS notes (
+  id TEXT PRIMARY KEY, folder_id TEXT, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+  pinned INTEGER NOT NULL DEFAULT 0, visible_to TEXT, created_by TEXT NOT NULL, updated_by TEXT NOT NULL,
+  created REAL NOT NULL, updated REAL NOT NULL, deleted_at REAL);
+CREATE INDEX IF NOT EXISTS notes_list ON notes (deleted_at, pinned DESC, updated DESC);
+CREATE INDEX IF NOT EXISTS notes_folder ON notes (folder_id, deleted_at);
+CREATE TABLE IF NOT EXISTS note_items (
+  id TEXT PRIMARY KEY, note_id TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL,
+  checked INTEGER NOT NULL DEFAULT 0, checked_by TEXT, checked_at REAL);
+CREATE INDEX IF NOT EXISTS note_items_note ON note_items (note_id, pos);
+CREATE TABLE IF NOT EXISTS note_images (
+  note_id TEXT NOT NULL, image_id TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0, added_by TEXT NOT NULL,
+  created REAL NOT NULL, PRIMARY KEY (note_id, image_id));
+CREATE INDEX IF NOT EXISTS note_images_note ON note_images (note_id, pos)
+""",
 }
 LATEST = max(MIGRATIONS)
 
@@ -212,6 +249,63 @@ class MigrationBlocked(Exception):
     pass
 
 
+
+def migrate_reminders_to_todos(conn):
+    """Copy every row from the legacy reminders table (plus its series, reactions and nag records) into
+    calendar_todos / todo_series. Strictly additive and idempotent (safe to call more than once): uses
+    INSERT OR IGNORE on primary keys and never modifies or deletes any row in reminders or series."""
+    import datetime
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+    if "reminders" not in tables or "calendar_todos" not in tables:
+        return {"todos": 0, "series": 0, "reactions": 0, "nags": 0}
+    n_series = 0
+    span_by_sid = {}
+    if "series" in tables and "todo_series" in tables:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO todo_series (id, rule, start_day, span_days, tpl, filled_until, filled_n, "
+            "created_by, created, updated, ended_at) "
+            "SELECT id, rule, start_day, span_days, tpl, filled_until, filled_n, created_by, created, updated, ended_at "
+            "FROM series WHERE kind = 'reminder'")
+        n_series = cur.rowcount
+        for sid, sp in conn.execute("SELECT id, span_days FROM series WHERE kind = 'reminder' AND span_days > 0").fetchall():
+            span_by_sid[sid] = int(sp)
+    rows = conn.execute(
+        "SELECT id, title, note, due_day, due_time, due_ts, scope, assignee, created_by, created, updated, "
+        "done_at, done_by, notified_at, deleted_at, visible_to, repeat, nag, nag_last, next_id, anchor_day, "
+        "series_id, occ_n FROM reminders").fetchall()
+    n_todos = 0
+    for r in rows:
+        sid = r[21]
+        end_day = None
+        if sid and sid in span_by_sid:
+            try:
+                end_day = (datetime.date.fromisoformat(r[3]) + datetime.timedelta(days=span_by_sid[sid])).isoformat()
+            except ValueError:
+                end_day = None
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO calendar_todos (id, title, note, due_day, end_day, due_time, due_ts, scope, "
+            "assignee, created_by, created, updated, done_at, done_by, notified_at, deleted_at, visible_to, "
+            "repeat, nag, nag_last, next_id, anchor_day, series_id, occ_n, source_reminder_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (r[0], r[1], r[2], r[3], end_day, r[4], r[5], r[6], r[7], r[8], r[9], r[10],
+             r[11], r[12], r[13], r[14], r[15], r[16], r[17], r[18], r[19], r[20], r[21], r[22], r[0]))
+        if cur.rowcount == 1:
+            n_todos += 1
+    n_rx = 0
+    if "item_reactions" in tables:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO item_reactions (kind, item_id, user_id, emoji, created) "
+            "SELECT 'todo', item_id, user_id, emoji, created FROM item_reactions WHERE kind = 'reminder'")
+        n_rx = cur.rowcount
+    n_nags = 0
+    if "sent_alerts" in tables:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO sent_alerts (kind, item_id, fire_key, sent) "
+            "SELECT 'todo_nag', item_id, fire_key, sent FROM sent_alerts WHERE kind = 'nag'")
+        n_nags = cur.rowcount
+    return {"todos": n_todos, "series": n_series, "reactions": n_rx, "nags": n_nags}
+
+
 def migrate(conn, path):
     """Bring the database to LATEST. Returns list of applied versions. Raises MigrationBlocked if the
     pre-migration snapshot could not be made and verified (then nothing is changed).
@@ -234,6 +328,8 @@ def migrate(conn, path):
             conn.execute("BEGIN IMMEDIATE")
             for stmt in [s.strip() for s in MIGRATIONS[v].split(";") if s.strip()]:
                 conn.execute(stmt)
+            if v == 9:
+                migrate_reminders_to_todos(conn)
             conn.execute("INSERT OR REPLACE INTO migrations (version, applied, snapshot) VALUES (?, ?, ?)",
                          (v, c.now(), snap["file"]))
             conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema_version', ?)", (str(v),))

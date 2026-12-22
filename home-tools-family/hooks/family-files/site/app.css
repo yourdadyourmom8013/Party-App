@@ -184,3 +184,38 @@ input[type=date], input[type=time], input[type=text], textarea, select { font-si
 .chatday { align-self: center; text-align: center; margin: .8rem auto .3rem; font-size: .8rem; font-weight: 600; color: var(--muted); }
 .msg .late { font-size: .75rem; color: var(--muted); margin-top: .15rem; font-style: italic; }
 .msg.pending .who .wait { font-style: italic; }
+
+/* 0.9.0: Calendar to-dos and iPhone Notes-style Notes */
+.monthbar { flex-wrap: wrap; gap: .35rem; }
+.monthbar button.secondary { background: var(--card); border: 1px solid var(--line); color: inherit; min-height: 2.75rem; padding: .5rem .75rem; border-radius: .7rem; font-weight: 600; }
+.caltools { justify-content: flex-end; margin: .15rem 0 .25rem; }
+.cal-todo { background: var(--card); border: 1px solid var(--line); border-radius: .8rem; padding: .6rem .75rem; margin: .4rem 0; }
+.cal-todo.overdue { border-color: #c0392b66; }
+.cal-todo .badge { display: inline-block; font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: var(--green); margin-right: .35rem; }
+.notesbar { gap: .5rem; margin-bottom: .5rem; }
+.notesbar input[type=search] { flex: 1; min-width: 0; min-height: 2.75rem; padding: .55rem .8rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--card); color: inherit; font-size: 16px; }
+.notesbar button { min-height: 2.75rem; white-space: nowrap; }
+.folders { display: flex; gap: .4rem; overflow-x: auto; padding: .15rem 0 .5rem; margin-bottom: .35rem; -webkit-overflow-scrolling: touch; }
+.fpill { flex: 0 0 auto; min-height: 2.4rem; padding: .35rem .75rem; border-radius: 1.2rem; border: 1px solid var(--line); background: var(--card); color: inherit; font-size: .9rem; white-space: nowrap; }
+.fpill.on { background: var(--green); color: #fff; border-color: var(--green); font-weight: 600; }
+.fpill.add { border-style: dashed; color: var(--green); }
+.notecard { background: var(--card); border: 1px solid var(--line); border-radius: .9rem; padding: .75rem .9rem; margin: .5rem 0; cursor: pointer; }
+.notecard .ntop { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+.notecard .ntitle { font-weight: 700; font-size: 1.02rem; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notecard .nsnip { margin: .25rem 0 0; color: var(--muted); font-size: .92rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.notecard .nmeta { margin: .35rem 0 0; font-size: .8rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.note-body { white-space: pre-wrap; line-height: 1.45; margin: .5rem 0 .75rem; font-size: 1rem; word-break: break-word; }
+.note-checklist { margin: .5rem 0 .75rem; }
+.note-chk-row { display: flex; align-items: center; gap: .5rem; padding: .35rem 0; border-bottom: 1px solid var(--line); }
+.note-chk-row input[type=checkbox] { width: 1.35rem; height: 1.35rem; flex: 0 0 auto; }
+.note-chk-row.done span { text-decoration: line-through; color: var(--muted); }
+.note-chk-edit { display: flex; align-items: center; gap: .35rem; margin: .3rem 0; }
+.note-chk-edit input[type=text] { flex: 1; min-width: 0; }
+.note-chk-edit button { min-width: 2.5rem; min-height: 2.5rem; padding: 0; }
+.note-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); gap: .5rem; margin: .5rem 0 .75rem; }
+.note-photo { position: relative; border-radius: .6rem; overflow: hidden; border: 1px solid var(--line); background: var(--bg); }
+.note-photo img { width: 100%; height: 5.5rem; object-fit: cover; display: block; cursor: pointer; }
+.note-photo .rm { position: absolute; top: .2rem; right: .2rem; min-width: 1.8rem; min-height: 1.8rem; padding: 0; border-radius: 1rem; background: rgba(0,0,0,.65); color: #fff; font-size: 1rem; line-height: 1; }
+.note-rxbar { display: flex; gap: .35rem; flex-wrap: wrap; margin: .5rem 0; }
+.note-rxbar button { min-width: 2.75rem; min-height: 2.75rem; padding: .2rem .5rem; border-radius: 1.2rem; border: 1px solid var(--line); background: var(--bg); font-size: 1.1rem; }
+.note-rxbar button.on { border-color: var(--green); background: #1f7a3522; }
