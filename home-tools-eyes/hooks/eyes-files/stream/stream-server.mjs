@@ -6,7 +6,7 @@ import { join as join3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/config.js
-var APP_VERSION = "2.4.0";
+var APP_VERSION = "2.4.2";
 
 // server/push-core.mjs
 import { createHash } from "node:crypto";
