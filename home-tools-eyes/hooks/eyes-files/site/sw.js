@@ -1,8 +1,8 @@
 /* Generated. Caches the app pages only — not YouTube, not Rumble, not relays, not messages.
    Also shows notifications. A push only says "message", "video" or "call" and who it is from;
    the name comes from this phone, and message text is never in a notification. */
-const CACHE = "eyes-shell-2.3.2-6f926e0e58c0";
-const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-D9lerrk4.css","./assets/index-DQMlD8h3.js","./assets/vision_bundle-BNDHIB94.js"];
+const CACHE = "eyes-shell-2.4.0-791ec2b2d1dc";
+const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-c82w7gku.css","./assets/index-KRVoA8lb.js","./assets/vision_bundle-BNDHIB94.js"];
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -87,8 +87,9 @@ self.addEventListener('push', (event) => {
     let note = {};
     try { note = event.data ? event.data.json() : {}; } catch { note = {}; }
     const name = (await friendName(note.f)) || 'Your friend';
-    const type = note.t === 'video' || note.t === 'call' || note.t === 'test' ? note.t : 'message';
-    const body = type === 'test' ? 'Test: notifications are working on this phone'
+    const type = note.t === 'video' || note.t === 'call' || note.t === 'test' || note.t === 'helper' ? note.t : 'message';
+    const body = type === 'helper' ? String(note.body || 'Boy Band helper update').slice(0, 180)
+      : type === 'test' ? 'Test: notifications are working on this phone'
       : type === 'video' ? name + ' started a video'
       : type === 'call' ? name + ' wants to video chat'
       : 'New message from ' + name;
@@ -99,7 +100,7 @@ self.addEventListener('push', (event) => {
     try { windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true }); } catch { windows = []; }
     for (const client of windows) { try { client.postMessage({ type: 'push-arrived', t: type }); } catch { /* ignore */ } }
     const inUse = windows.some((client) => client.visibilityState === 'visible' || client.focused === true);
-    if (inUse && type !== 'test') return;
+    if (inUse && type !== 'test' && type !== 'helper') return;
     try { if (self.navigator.setAppBadge) await self.navigator.setAppBadge(1); } catch { /* not supported */ }
     await self.registration.showNotification('Jam Band Boy Band', {
       body,

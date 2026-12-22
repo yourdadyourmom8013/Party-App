@@ -1,7 +1,7 @@
 // server/push-server.mjs
 import { createServer } from "node:http";
-import { chmodSync as chmodSync2, existsSync as existsSync4, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, renameSync as renameSync5, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join5 } from "node:path";
+import { chmodSync as chmodSync3, existsSync as existsSync6, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync6, renameSync as renameSync6, writeFileSync as writeFileSync7 } from "node:fs";
+import { join as join7 } from "node:path";
 
 // server/webpush.mjs
 import {
@@ -1308,6 +1308,241 @@ function createSongFactsService({
     clearApiKey,
     getBandInfo,
     getSongFacts
+  };
+}
+
+// server/caretaker-core.mjs
+import { existsSync as existsSync4, readFileSync as readFileSync5, renameSync as renameSync5, writeFileSync as writeFileSync5, chmodSync as chmodSync2 } from "node:fs";
+import { join as join5 } from "node:path";
+var MAX_INCIDENTS = 40;
+var ALERT_GAP_MS = 30 * 60 * 1e3;
+var ALERT_MAX_PER_DAY = 6;
+function redact(text) {
+  return String(text ?? "").replace(/\b(?:https?|wss?|rtmps?):\/\/\S+/gi, "[link removed]").replace(/\b(username|password|token|key|auth)=([^&\s]+)/gi, "$1=[removed]").replace(/\b[0-9a-f]{32,}\b/gi, "[removed]").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300);
+}
+function createCaretakerLog(dataDir, { now = () => Date.now() } = {}) {
+  const file = join5(dataDir, "caretaker.json");
+  let data = { v: 1, owner: "", incidents: [], alerts: [], needsYou: {} };
+  try {
+    if (existsSync4(file)) {
+      const parsed = JSON.parse(readFileSync5(file, "utf8"));
+      if (parsed && parsed.v === 1 && Array.isArray(parsed.incidents)) data = { ...data, ...parsed };
+    }
+  } catch {
+  }
+  function save() {
+    try {
+      const tmp = file + ".tmp";
+      writeFileSync5(tmp, JSON.stringify(data), { mode: 384 });
+      chmodSync2(tmp, 384);
+      renameSync5(tmp, file);
+    } catch {
+    }
+  }
+  function add(kind, text, level = "fixed") {
+    const item = { at: now(), kind: String(kind).slice(0, 40), text: redact(text), level };
+    data.incidents.push(item);
+    if (data.incidents.length > MAX_INCIDENTS) data.incidents.splice(0, data.incidents.length - MAX_INCIDENTS);
+    save();
+    return item;
+  }
+  function allowAlert(kind) {
+    const t = now();
+    data.alerts = data.alerts.filter((a) => t - a.at < 24 * 3600 * 1e3);
+    if (data.alerts.length >= ALERT_MAX_PER_DAY) return false;
+    const last = [...data.alerts].reverse().find((a) => a.kind === kind);
+    if (last && t - last.at < ALERT_GAP_MS) return false;
+    data.alerts.push({ at: t, kind });
+    save();
+    return true;
+  }
+  return {
+    add,
+    allowAlert,
+    list: () => data.incidents.slice().reverse(),
+    owner: () => data.owner || "",
+    setOwner(pubkey) {
+      if (!/^[0-9a-f]{64}$/.test(pubkey)) return false;
+      if (data.owner && data.owner !== pubkey) return false;
+      data.owner = pubkey;
+      save();
+      return true;
+    },
+    needsYou: () => ({ ...data.needsYou }),
+    setNeedsYou(part, on) {
+      if (on) data.needsYou[part] = now();
+      else delete data.needsYou[part];
+      save();
+    },
+    status() {
+      if (Object.keys(data.needsYou).length) return "needs-you";
+      const dayAgo = now() - 24 * 3600 * 1e3;
+      if (data.incidents.some((i2) => i2.at >= dayAgo && i2.level === "fixed")) return "fixed";
+      return "good";
+    }
+  };
+}
+function createHealthLoop({
+  log,
+  checkStream,
+  checkRelay,
+  sendAlert,
+  intervalMs = 3e4,
+  failThreshold = 2,
+  now = () => Date.now()
+}) {
+  const parts = {
+    stream: { name: "Live TV helper", check: checkStream, fails: 0, down: false, downSince: 0, selfHealed: false },
+    relay: { name: "message relay", check: checkRelay, fails: 0, down: false, downSince: 0, selfHealed: false }
+  };
+  let timer = null;
+  let running = false;
+  let lastPushBeat = now();
+  let pushStallNoted = false;
+  async function alert(kind, text) {
+    if (!log.owner()) return false;
+    if (!log.allowAlert(kind)) return false;
+    try {
+      await sendAlert(log.owner(), text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  async function checkPart(key) {
+    const p = parts[key];
+    let ok = false;
+    try {
+      ok = Boolean(await p.check());
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      p.fails += 1;
+      if (p.fails >= failThreshold && !p.down) {
+        p.down = true;
+        p.downSince = now();
+        log.add(key + "-down", key === "stream" ? "Boy Band's Live TV helper stopped answering. I'm watching for it to come back." : "Boy Band's message relay stopped answering. Messages may be delayed until it comes back.", "problem");
+      }
+      if (p.down && now() - p.downSince > 5 * 60 * 1e3) {
+        const wasNeeded = Boolean(log.needsYou()[key]);
+        log.setNeedsYou(key, true);
+        if (!wasNeeded) {
+          log.add(key + "-needs-you", key === "stream" ? "Boy Band's Live TV helper has not come back after 5 minutes. Live TV may not work until the app is restarted." : "Boy Band's message relay has not come back after 5 minutes. Messages may not arrive until the app is restarted.", "needs-you");
+          await alert(key + "-needs-you", key === "stream" ? "Boy Band's Live TV helper stopped and hasn't come back. Please open Boy Band's Settings > Helper, or tell Grok." : "Boy Band's message relay stopped and hasn't come back. Please open Boy Band's Settings > Helper, or tell Grok.");
+        }
+      }
+      return;
+    }
+    p.fails = 0;
+    if (p.down) {
+      p.down = false;
+      const secs = Math.max(1, Math.round((now() - p.downSince) / 1e3));
+      log.setNeedsYou(key, false);
+      const text = key === "stream" ? "Boy Band's Live TV helper stopped answering and came back on its own" + (p.selfHealed ? " after restarting itself" : "") + " (after about " + secs + " s). Everything's fine now." : "Boy Band's message relay stopped answering and came back (after about " + secs + " s). Everything's fine now.";
+      log.add(key + "-back", text, "fixed");
+      p.selfHealed = false;
+      await alert(key + "-back", text);
+    }
+  }
+  async function tick() {
+    if (running) return;
+    running = true;
+    try {
+      const late = now() - lastPushBeat - intervalMs;
+      if (late > 6e4 && !pushStallNoted) {
+        pushStallNoted = true;
+        log.add("push-slow", "The notification helper was busy or paused for about " + Math.round(late / 1e3) + " s.", "fixed");
+      } else if (late <= 6e4) pushStallNoted = false;
+      lastPushBeat = now();
+      await checkPart("stream");
+      await checkPart("relay");
+    } finally {
+      running = false;
+    }
+  }
+  return {
+    tick,
+    noteSelfRestart(key) {
+      if (parts[key]) parts[key].selfHealed = true;
+    },
+    start() {
+      if (timer) return;
+      timer = setInterval(() => {
+        void tick();
+      }, intervalMs);
+      timer.unref?.();
+    },
+    stop() {
+      if (timer) clearInterval(timer);
+      timer = null;
+    },
+    parts
+  };
+}
+
+// server/stuck-guard.mjs
+import { Worker } from "node:worker_threads";
+import { writeFileSync as writeFileSync6, existsSync as existsSync5, unlinkSync as unlinkSync5 } from "node:fs";
+import { join as join6 } from "node:path";
+var WORKER_CODE = [
+  "const { parentPort, workerData } = require('node:worker_threads');",
+  "const { writeFileSync } = require('node:fs');",
+  "const { staleMs, marker } = workerData;",
+  "let last = Date.now();",
+  "parentPort.on('message', () => { last = Date.now(); });",
+  "setInterval(() => {",
+  "  if (Date.now() - last > staleMs) {",
+  "    try { writeFileSync(marker, JSON.stringify({ at: Date.now() }), { mode: 0o600 }); } catch {}",
+  "    process.kill(process.pid, 'SIGKILL');",
+  "  }",
+  "}, 5000);"
+].join("\n");
+function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
+  const marker = join6(dataDir, "caretaker-" + name + "-restart.json");
+  let worker;
+  try {
+    worker = new Worker(WORKER_CODE, { eval: true, workerData: { staleMs, marker } });
+    worker.unref();
+  } catch {
+    return null;
+  }
+  const beat = setInterval(() => {
+    try {
+      worker.postMessage(1);
+    } catch {
+    }
+  }, beatMs);
+  beat.unref?.();
+  if (process.env.EYES_TEST_FREEZE === "1") {
+    process.on("SIGUSR2", () => {
+      const end = Date.now() + Number(process.env.EYES_TEST_FREEZE_MS || 6e5);
+      while (Date.now() < end) {
+      }
+    });
+  }
+  return {
+    marker,
+    /** Returns true once if the previous run was ended by the guard. */
+    tookMarker() {
+      try {
+        if (!existsSync5(marker)) return false;
+        unlinkSync5(marker);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    stop() {
+      clearInterval(beat);
+      void worker.terminate();
+    },
+    writeMarker() {
+      try {
+        writeFileSync6(marker, "{}");
+      } catch {
+      }
+    }
   };
 }
 
@@ -3251,6 +3486,7 @@ function startPushServer({
   photoOptions = {},
   fileOptions = {},
   songFactsOptions = {},
+  caretakerOptions = {},
   log = (line) => console.log(`[eyes-push] ${line}`)
 } = {}) {
   let writable = true;
@@ -3273,17 +3509,17 @@ function startPushServer({
   const sweepTimer = setInterval(runSweep, mediaOptions.sweepEveryMs || SWEEP_EVERY_MS);
   sweepTimer.unref?.();
   const searchSent = /* @__PURE__ */ new Map();
-  const keyFile = join5(dataDir, "vapid.json");
+  const keyFile = join7(dataDir, "vapid.json");
   let subsLocked = false;
-  const subsFile = join5(dataDir, "subscriptions.json");
+  const subsFile = join7(dataDir, "subscriptions.json");
   function save(file, value) {
     if (file === subsFile && subsLocked) return false;
     try {
       mkdirSync5(dataDir, { recursive: true });
       const temp = `${file}.tmp`;
-      writeFileSync5(temp, JSON.stringify(value), { mode: 384 });
-      chmodSync2(temp, 384);
-      renameSync5(temp, file);
+      writeFileSync7(temp, JSON.stringify(value), { mode: 384 });
+      chmodSync3(temp, 384);
+      renameSync6(temp, file);
       writable = true;
       return true;
     } catch {
@@ -3295,7 +3531,7 @@ function startPushServer({
   function load(file) {
     let text;
     try {
-      text = readFileSync5(file, "utf8");
+      text = readFileSync6(file, "utf8");
     } catch (error) {
       if (error.code === "ENOENT") return { missing: true };
       return { unreadable: true };
@@ -3314,7 +3550,7 @@ function startPushServer({
     log("warning: the saved notification key exists but could not be read; using a temporary key and NOT changing the saved file");
   } else if (jwk && jwk.crv === "P-256" && jwk.d) {
     try {
-      chmodSync2(keyFile, 384);
+      chmodSync3(keyFile, 384);
     } catch {
     }
   } else if (!keyLoad.missing) {
@@ -3340,6 +3576,80 @@ function startPushServer({
   const replay = /* @__PURE__ */ new Map();
   const lastResult = /* @__PURE__ */ new Map();
   const testSent = /* @__PURE__ */ new Map();
+  const caretaker = createCaretakerLog(dataDir);
+  const pushGuard = caretakerOptions.guard === false ? null : startStuckGuard({ dataDir, name: "push", staleMs: Number(process.env.EYES_GUARD_STALE_MS || 9e4) });
+  if (pushGuard?.tookMarker()) caretaker.add("push-restart", "The notification helper froze and restarted itself. Everything's fine now.", "fixed");
+  const streamHealthUrl = caretakerOptions.streamHealthUrl || process.env.EYES_CARETAKER_STREAM_URL || "http://home-tools-eyes_stream_1:8091/stream/health";
+  const relayWsUrl = caretakerOptions.relayWsUrl || process.env.EYES_CARETAKER_RELAY_URL || "ws://home-tools-eyes_relay_1:8080";
+  const checkTimeout = caretakerOptions.timeoutMs || 5e3;
+  let streamGuardSeen = false;
+  async function checkStream() {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), checkTimeout);
+    try {
+      const r = await fetchImpl(streamHealthUrl, { signal: ctl.signal });
+      if (!r.ok) return false;
+      const j = await r.json().catch(() => ({}));
+      if (j.guardRestarted && !streamGuardSeen) {
+        streamGuardSeen = true;
+        health.noteSelfRestart("stream");
+      }
+      if (!j.guardRestarted) streamGuardSeen = false;
+      return Boolean(j.ok);
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+  function checkRelay() {
+    return new Promise((resolve) => {
+      let ws;
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        try {
+          ws?.close();
+        } catch {
+        }
+        resolve(ok);
+      };
+      const t = setTimeout(() => finish(false), checkTimeout);
+      try {
+        ws = new WebSocket(relayWsUrl);
+        ws.addEventListener("open", () => {
+          try {
+            ws.send(JSON.stringify(["REQ", "caretaker", { limit: 0 }]));
+          } catch {
+            finish(false);
+          }
+        });
+        ws.addEventListener("message", (ev) => {
+          const s = String(ev.data);
+          if (s.includes("EOSE") || s.includes("NOTICE") || s.includes("EVENT")) finish(true);
+        });
+        ws.addEventListener("error", () => finish(false));
+        ws.addEventListener("close", () => finish(false));
+      } catch {
+        finish(false);
+      }
+    });
+  }
+  async function sendCaretakerAlert(owner, text) {
+    const targets = state.subs[owner] || [];
+    if (!targets.length) return;
+    await deliver({ targets, recipient: owner, payload: { t: "helper", f: owner, at: Date.now(), body: redact(text).slice(0, 180) } });
+  }
+  const health = createHealthLoop({
+    log: caretaker,
+    checkStream,
+    checkRelay,
+    sendAlert: sendCaretakerAlert,
+    intervalMs: caretakerOptions.intervalMs || Number(process.env.EYES_CARETAKER_INTERVAL_MS || 3e4)
+  });
+  if (caretakerOptions.enabled !== false && process.env.EYES_CARETAKER !== "off") health.start();
   function reply(res, status, value) {
     const text = JSON.stringify(value);
     res.writeHead(status, {
@@ -3434,9 +3744,11 @@ function startPushServer({
         reply(res, 404, { error: "not found" });
         return;
       }
-      if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
-        reply(res, 404, { error: "not found" });
-        return;
+      if (path !== "/push/caretaker" && path !== "/push/caretaker-owner") {
+        if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
+          reply(res, 404, { error: "not found" });
+          return;
+        }
       }
       let body;
       try {
@@ -3454,6 +3766,20 @@ function startPushServer({
       }
       if (!input || typeof input !== "object") {
         reply(res, 400, { error: "bad request" });
+        return;
+      }
+      if (path === "/push/caretaker" || path === "/push/caretaker-owner") {
+        if (path === "/push/caretaker-owner" && !caretaker.owner()) caretaker.setOwner(me);
+        const owner = caretaker.owner();
+        reply(res, 200, {
+          ok: true,
+          isOwner: Boolean(owner) && owner === me,
+          ownerSet: Boolean(owner),
+          status: caretaker.status(),
+          needsYou: Object.keys(caretaker.needsYou()),
+          incidents: caretaker.list().slice(0, 20),
+          checks: { stream: health.parts.stream.down ? "down" : "ok", relay: health.parts.relay.down ? "down" : "ok" }
+        });
         return;
       }
       if (path === "/push/subscribe") {
@@ -3618,7 +3944,13 @@ function startPushServer({
         port: server.address().port,
         publicKey,
         state: () => state,
-        close: () => new Promise((done) => server.close(() => done()))
+        caretaker,
+        health,
+        close: () => {
+          health.stop();
+          pushGuard?.stop();
+          return new Promise((done) => server.close(() => done()));
+        }
       });
     });
   });
@@ -3651,7 +3983,7 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
     [uid, gid] = runAs.split(":").map(Number);
     if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid === 0) throw new Error("EYES_PUSH_RUN_AS must be a non-root uid:gid");
     attempt("create the data folder", () => mkdirSync5(dataDir, { recursive: true }));
-    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join5(dataDir, name))]) {
+    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join7(dataDir, name))]) {
       const info = owned(path);
       if (!info || info.link) continue;
       if (info.uid !== uid || info.gid !== gid) attempt(`give ${path === dataDir ? "the data folder" : "a data file"} to uid ${uid}`, () => lchownSync(path, uid, gid));
@@ -3662,14 +3994,14 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
     if (process.getuid() === 0) warn("still running as root");
   }
   const me = typeof process.getuid === "function" ? process.getuid() : null;
-  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join5(dataDir, name), 384])]) {
+  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join7(dataDir, name), 384])]) {
     const info = owned(path);
     if (!info || info.link) continue;
     if (me !== null && info.uid !== me) {
       warn("a data file belongs to another user; leaving its permissions alone");
       continue;
     }
-    attempt("set private permissions", () => chmodSync2(path, mode));
+    attempt("set private permissions", () => chmodSync3(path, mode));
   }
   if (!isRoot) return "not-root";
   return process.getuid() === 0 ? "root" : "dropped";

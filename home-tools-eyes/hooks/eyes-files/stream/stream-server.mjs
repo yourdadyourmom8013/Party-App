@@ -2,11 +2,11 @@
 import { createServer } from "node:http";
 import { mkdirSync as mkdirSync2 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/config.js
-var APP_VERSION = "2.3.2";
+var APP_VERSION = "2.4.0";
 
 // server/push-core.mjs
 import { createHash } from "node:crypto";
@@ -1867,20 +1867,85 @@ function verifyAuth(header, { path, body, nowSeconds = Math.floor(Date.now() / 1
   return event.pubkey;
 }
 
+// server/stuck-guard.mjs
+import { Worker } from "node:worker_threads";
+import { writeFileSync, existsSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+var WORKER_CODE = [
+  "const { parentPort, workerData } = require('node:worker_threads');",
+  "const { writeFileSync } = require('node:fs');",
+  "const { staleMs, marker } = workerData;",
+  "let last = Date.now();",
+  "parentPort.on('message', () => { last = Date.now(); });",
+  "setInterval(() => {",
+  "  if (Date.now() - last > staleMs) {",
+  "    try { writeFileSync(marker, JSON.stringify({ at: Date.now() }), { mode: 0o600 }); } catch {}",
+  "    process.kill(process.pid, 'SIGKILL');",
+  "  }",
+  "}, 5000);"
+].join("\n");
+function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
+  const marker = join(dataDir, "caretaker-" + name + "-restart.json");
+  let worker;
+  try {
+    worker = new Worker(WORKER_CODE, { eval: true, workerData: { staleMs, marker } });
+    worker.unref();
+  } catch {
+    return null;
+  }
+  const beat = setInterval(() => {
+    try {
+      worker.postMessage(1);
+    } catch {
+    }
+  }, beatMs);
+  beat.unref?.();
+  if (process.env.EYES_TEST_FREEZE === "1") {
+    process.on("SIGUSR2", () => {
+      const end = Date.now() + Number(process.env.EYES_TEST_FREEZE_MS || 6e5);
+      while (Date.now() < end) {
+      }
+    });
+  }
+  return {
+    marker,
+    /** Returns true once if the previous run was ended by the guard. */
+    tookMarker() {
+      try {
+        if (!existsSync(marker)) return false;
+        unlinkSync(marker);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    stop() {
+      clearInterval(beat);
+      void worker.terminate();
+    },
+    writeMarker() {
+      try {
+        writeFileSync(marker, "{}");
+      } catch {
+      }
+    }
+  };
+}
+
 // server/stream-core.mjs
 import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
   createReadStream,
-  existsSync,
+  existsSync as existsSync2,
   mkdirSync,
   readFileSync,
   rmSync,
   statSync,
-  writeFileSync
+  writeFileSync as writeFileSync2
 } from "node:fs";
-import { join } from "node:path";
+import { join as join2 } from "node:path";
 
 // src/m3u.js
 var SMALL_CAPS_MAP = {
@@ -2192,8 +2257,8 @@ function buildFfmpegArgs(url, outDir, mode = "copy") {
     "-hls_flags",
     "delete_segments+append_list+omit_endlist",
     "-hls_segment_filename",
-    join(outDir, "seg_%05d.ts"),
-    join(outDir, "index.m3u8")
+    join2(outDir, "seg_%05d.ts"),
+    join2(outDir, "index.m3u8")
   ];
   return [...base, ...codec, ...hls];
 }
@@ -2216,7 +2281,7 @@ function killProc(proc) {
   t.unref?.();
 }
 function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now() } = {}) {
-  const configPath = dataDir ? join(dataDir, "config.json") : null;
+  const configPath = dataDir ? join2(dataDir, "config.json") : null;
   let config = {
     playlistUrl: "",
     maxStreams: 1,
@@ -2226,7 +2291,7 @@ function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now()
   let groups = [];
   let urlById = /* @__PURE__ */ new Map();
   let channelById = /* @__PURE__ */ new Map();
-  if (configPath && existsSync(configPath)) {
+  if (configPath && existsSync2(configPath)) {
     try {
       const parsed = JSON.parse(readFileSync(configPath, "utf8"));
       config.playlistUrl = validateStreamUrl(parsed.playlistUrl) || "";
@@ -2238,7 +2303,7 @@ function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now()
   function saveConfig() {
     if (!configPath) return;
     mkdirSync(dataDir, { recursive: true, mode: 448 });
-    writeFileSync(configPath, JSON.stringify(config), { mode: 384 });
+    writeFileSync2(configPath, JSON.stringify(config), { mode: 384 });
     try {
       chmodSync(configPath, 384);
     } catch {
@@ -2429,7 +2494,7 @@ function createStreamManager({
     return { removed };
   }
   function waitForPlaylist(s, timeoutMs) {
-    const playlistPath = join(s.dir, "index.m3u8");
+    const playlistPath = join2(s.dir, "index.m3u8");
     const started = Date.now();
     return new Promise((resolve) => {
       const check = () => {
@@ -2437,7 +2502,7 @@ function createStreamManager({
           resolve({ ok: false, exited: true, busy: s.providerBusy });
           return;
         }
-        if (existsSync(playlistPath)) {
+        if (existsSync2(playlistPath)) {
           try {
             const text = readFileSync(playlistPath, "utf8");
             if (text.includes("#EXTINF")) {
@@ -2458,7 +2523,7 @@ function createStreamManager({
   }
   async function launch(startedBy, channel, url, mode) {
     const id = randomBytes2(16).toString("hex");
-    const dir = join(tmpDir, id);
+    const dir = join2(tmpDir, id);
     mkdirSync(dir, { recursive: true, mode: 448 });
     const args = buildFfmpegArgs(url, dir, mode);
     const proc = spawnImpl(ffmpegBin, args, { stdio: ["ignore", "ignore", "pipe"] });
@@ -2553,8 +2618,8 @@ function createStreamManager({
         return;
       }
       s.lastAccess = now();
-      const full = join(s.dir, filename);
-      if (!existsSync(full)) {
+      const full = join2(s.dir, filename);
+      if (!existsSync2(full)) {
         res.writeHead(404, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "not ready" }));
         return;
@@ -2617,8 +2682,8 @@ function reply(res, status, data) {
 async function startStreamServer({
   port = Number(process.env.EYES_STREAM_PORT || 8091),
   host = process.env.EYES_STREAM_HOST || "0.0.0.0",
-  dataDir = process.env.EYES_STREAM_DATA || join2(tmpdir(), "eyes-stream-data"),
-  tmpDir = process.env.EYES_STREAM_TMP || join2(tmpdir(), "eyes-hls"),
+  dataDir = process.env.EYES_STREAM_DATA || join3(tmpdir(), "eyes-stream-data"),
+  tmpDir = process.env.EYES_STREAM_TMP || join3(tmpdir(), "eyes-hls"),
   fetchImpl = fetch,
   streamOptions = {},
   log = (line) => console.log(`[eyes-stream] ${line}`)
@@ -2632,6 +2697,9 @@ async function startStreamServer({
     ...streamOptions
   });
   const replay = /* @__PURE__ */ new Map();
+  const guard = startStuckGuard({ dataDir, name: "stream", staleMs: Number(process.env.EYES_GUARD_STALE_MS || 9e4) });
+  const guardRestarted = guard ? guard.tookMarker() : false;
+  if (guardRestarted) log("caretaker: restarted after the Live TV helper froze");
   if (catalog.isConfigured()) {
     void catalog.refresh().then((r) => {
       if (r.ok) log(`loaded ${r.channelCount} channels from saved Umbrel playlist`);
@@ -2659,7 +2727,8 @@ async function startStreamServer({
           ok: true,
           version: APP_VERSION,
           active: manager.activeCount(),
-          configured: catalog.isConfigured()
+          configured: catalog.isConfigured(),
+          guardRestarted
         });
         return;
       }
