@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.3.0"
+version: "2.3.2"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,9 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 2.3.2:
+  - Fixed the two-box crowd view: the audience (faces) box no longer has an empty black rectangle in the middle. The whole box is now the crowd scene, and your face (and your friend's, when they are there) sits in the crowd, larger and centered.
+
   Version 2.3.0:
   - Quieter Watch screen: removed "Asking your friend where they are…". Shows "<friend> is watching: <title> · Join" only when your friend is actually watching; otherwise "Pick something to watch".
   - Live TV channel rows: full channel name on its own line with Watch alone / Watch with <friend> beneath (no cut-off names).
