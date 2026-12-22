@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.2.0"
+version: "2.3.0"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,17 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 2.3.0:
+  - Quieter Watch screen: removed "Asking your friend where they are…". Shows "<friend> is watching: <title> · Join" only when your friend is actually watching; otherwise "Pick something to watch".
+  - Live TV channel rows: full channel name on its own line with Watch alone / Watch with <friend> beneath (no cut-off names).
+  - Scenes and "Scene only" now work on Live TV as well as Watch.
+  - Two-box crowd view replaces the old blending overlay: separate Show box (with ⋯ menu: Pause/Play, Full screen, Leave) and Audience box (with ⋯ menu: Change scene, Full screen, Leave audience). Tap either box to fill the screen; stacked upright, side by side sideways. Never starts a call.
+  - Live TV stuck-stream detection: if video stalls for ~10 s or loops, quietly restarts once automatically; if still stuck, shows "Live TV seems stuck" with a Restart stream button.
+  - Watch history split into "What I watched" (private to your phone) and "What we watched" (shared).
+  - Save for later bookmarks: "Saved for me" (private) and "Saved for us" (shared), with Watch alone / Watch with buttons.
+  - Comments and 1-to-10 (0.5 step) ratings with optional "why" on any saved or watched show, displayed side by side.
+  - Song facts for live music behind one collapsed "Want to know more?" button: pick from tonight's setlist or band song list (via optional free setlist.fm key in Settings), Next song button, album & release month/year from MusicBrainz, play counts, debut, bustout gap, local question box (no cloud AI), and look-it-up fallback.
+
   Version 2.2.0:
   - The Video call button moved from the top bar (right next to the Watch tab) into the menu, as "Video call <friend>", and asks "Call <friend>?" with Call and Cancel before ringing.
   - "Watch alone" and "Watch with <friend>" buttons replace the "Watch together" button and the start-choice popup (Live TV channels, Find a show results, pasted links, chat links). "Watch alone" tells the friend nothing except a quiet "is watching alone" banner with "Ask to join".

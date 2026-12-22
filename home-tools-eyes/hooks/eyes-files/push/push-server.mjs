@@ -1,7 +1,7 @@
 // server/push-server.mjs
 import { createServer } from "node:http";
-import { chmodSync, existsSync as existsSync3, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join4 } from "node:path";
+import { chmodSync as chmodSync2, existsSync as existsSync4, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, renameSync as renameSync5, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join5 } from "node:path";
 
 // server/webpush.mjs
 import {
@@ -935,6 +935,379 @@ function createFileStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {})
     stats() {
       return { count: Object.keys(index).length, expiryEnabled: Boolean(maxAgeMs > 0) };
     }
+  };
+}
+
+// server/songfacts-core.mjs
+import { chmodSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync4, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join4 } from "node:path";
+var SETLIST_BASE = "https://api.setlist.fm/rest/1.0";
+var MB_BASE = "https://musicbrainz.org/ws/2";
+var MB_USER_AGENT = "JamBandBoyBand/2.3.0 (https://github.com/yourdadyourmom8013/Party-App)";
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function cleanStr(s, max = 120) {
+  return String(s ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+}
+function normalizeSongName(name) {
+  return cleanStr(name, 140).toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9]+/g, " ").trim();
+}
+function parseSetlistDate(ddmmyyyy) {
+  const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(ddmmyyyy || "").trim());
+  if (!m) return null;
+  const day2 = Number(m[1]);
+  const month = Number(m[2]);
+  const year2 = Number(m[3]);
+  if (month < 1 || month > 12 || day2 < 1 || day2 > 31) return null;
+  const ms = Date.UTC(year2, month - 1, day2);
+  return {
+    iso: `${year2}-${String(month).padStart(2, "0")}-${String(day2).padStart(2, "0")}`,
+    label: `${MONTHS[month - 1]} ${day2}, ${year2}`,
+    ms
+  };
+}
+function formatReleaseMonthYear(dateStr) {
+  const s = String(dateStr || "").trim();
+  const ym = /^(\d{4})-(\d{2})/.exec(s);
+  if (ym) {
+    const mon = Number(ym[2]);
+    if (mon >= 1 && mon <= 12) return `${MONTHS[mon - 1]} ${ym[1]}`;
+  }
+  const y = /^(\d{4})/.exec(s);
+  return y ? y[1] : "";
+}
+function extractSetlistSongs(setlist) {
+  const sets = setlist?.sets?.set;
+  if (!Array.isArray(sets)) return [];
+  const songs = [];
+  for (const s of sets) {
+    if (!Array.isArray(s?.song)) continue;
+    for (const item of s.song) {
+      const name = cleanStr(item?.name, 120);
+      if (name && !item?.tape) songs.push(name);
+    }
+  }
+  return songs;
+}
+function computeSongStats(setlists, songName, { totalShowsKnown = 0, nowMs = Date.now() } = {}) {
+  const target = normalizeSongName(songName);
+  if (!target || !Array.isArray(setlists) || !setlists.length) {
+    return {
+      timesPlayed: 0,
+      timesPlayed12m: 0,
+      lastPlayed: "",
+      debut: "",
+      bustoutGap: null,
+      showsChecked: 0,
+      approximate: true
+    };
+  }
+  const parsed = setlists.map((sl) => ({ sl, d: parseSetlistDate(sl?.eventDate), songs: extractSetlistSongs(sl) })).filter((x) => x.d).sort((a, b) => b.d.ms - a.d.ms);
+  const twelveMonthsAgo = nowMs - 365 * 86400 * 1e3;
+  const playIndices = [];
+  let timesPlayed12m = 0;
+  for (let i2 = 0; i2 < parsed.length; i2 += 1) {
+    const matched = parsed[i2].songs.some((s) => normalizeSongName(s) === target);
+    if (matched) {
+      playIndices.push(i2);
+      if (parsed[i2].d.ms >= twelveMonthsAgo && parsed[i2].d.ms <= nowMs + 86400 * 1e3) {
+        timesPlayed12m += 1;
+      }
+    }
+  }
+  const timesPlayed = playIndices.length;
+  const lastPlayed = timesPlayed ? parsed[playIndices[0]].d.label : "";
+  const debut = timesPlayed ? parsed[playIndices[playIndices.length - 1]].d.label : "";
+  let bustoutGap = null;
+  if (timesPlayed >= 2 && playIndices[0] === 0) {
+    bustoutGap = Math.max(0, playIndices[1] - 1);
+  } else if (timesPlayed >= 1 && playIndices[0] > 0) {
+    bustoutGap = playIndices[0];
+  }
+  const approximate = totalShowsKnown > parsed.length || parsed.length < 15;
+  return {
+    timesPlayed,
+    timesPlayed12m,
+    lastPlayed,
+    debut,
+    bustoutGap,
+    showsChecked: parsed.length,
+    approximate
+  };
+}
+function parseMusicBrainzAlbum(mbJson, bandName = "") {
+  const recs = Array.isArray(mbJson?.recordings) ? mbJson.recordings : [];
+  const wantBand = normalizeSongName(bandName);
+  const candidates = [];
+  for (const rec of recs) {
+    const credit = Array.isArray(rec["artist-credit"]) ? rec["artist-credit"].map((c) => c?.name || c?.artist?.name || "").join(" ") : "";
+    const bandMatch = !wantBand || normalizeSongName(credit).includes(wantBand) || wantBand.includes(normalizeSongName(credit));
+    const releases = Array.isArray(rec.releases) ? rec.releases : [];
+    for (const rel of releases) {
+      const title = cleanStr(rel?.title, 120);
+      if (!title) continue;
+      const rg = rel["release-group"] || {};
+      const primaryType = String(rg["primary-type"] || "").toLowerCase();
+      const secondaryTypes = Array.isArray(rg["secondary-types"]) ? rg["secondary-types"].map((x) => String(x).toLowerCase()) : [];
+      const isStudioAlbum = primaryType === "album" && !secondaryTypes.includes("live") && !secondaryTypes.includes("compilation");
+      const isOfficial = String(rel?.status || "").toLowerCase() === "official";
+      const dateStr = String(rel?.date || "");
+      const sortDate = dateStr ? dateStr.padEnd(10, "-99") : "9999-99-99";
+      candidates.push({
+        title,
+        dateStr,
+        releaseMonthYear: formatReleaseMonthYear(dateStr),
+        score: (bandMatch ? 100 : 0) + (isStudioAlbum ? 50 : 0) + (isOfficial ? 20 : 0) + (dateStr ? 10 : 0),
+        sortDate
+      });
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b.score - a.score || a.sortDate.localeCompare(b.sortDate));
+  const best = candidates[0];
+  return {
+    album: best.title,
+    releaseDate: best.releaseMonthYear || best.dateStr || ""
+  };
+}
+function createSongFactsService({
+  dataDir,
+  fetchImpl = fetch,
+  setlistBase = SETLIST_BASE,
+  mbBase = MB_BASE,
+  mbMinIntervalMs = 1050,
+  maxPages = 5
+} = {}) {
+  const keyFile = join4(dataDir, "setlist-key.json");
+  const cacheFile = join4(dataDir, "songfacts-cache.json");
+  const memCache = /* @__PURE__ */ new Map();
+  let mbLastAt = 0;
+  function loadDiskCache() {
+    try {
+      const raw = JSON.parse(readFileSync4(cacheFile, "utf8"));
+      if (raw && typeof raw === "object") {
+        const now = Date.now();
+        for (const [k, v] of Object.entries(raw)) {
+          if (v && typeof v === "object" && v.expiresAt > now) memCache.set(k, v);
+        }
+      }
+    } catch {
+    }
+  }
+  loadDiskCache();
+  function saveDiskCache() {
+    try {
+      mkdirSync4(dataDir, { recursive: true });
+      const now = Date.now();
+      const obj = {};
+      let count = 0;
+      for (const [k, v] of memCache.entries()) {
+        if (v.expiresAt > now && count < 200) {
+          obj[k] = v;
+          count += 1;
+        }
+      }
+      const tmp = cacheFile + ".tmp";
+      writeFileSync4(tmp, JSON.stringify(obj), { mode: 384 });
+      renameSync4(tmp, cacheFile);
+    } catch {
+    }
+  }
+  function getCached(key) {
+    const hit = memCache.get(key);
+    if (!hit) return null;
+    if (hit.expiresAt <= Date.now()) {
+      memCache.delete(key);
+      return null;
+    }
+    return hit.value;
+  }
+  function setCached(key, value, ttlMs) {
+    memCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+    saveDiskCache();
+  }
+  function readApiKey() {
+    try {
+      const parsed = JSON.parse(readFileSync4(keyFile, "utf8"));
+      return typeof parsed?.apiKey === "string" ? parsed.apiKey.trim() : "";
+    } catch {
+      return "";
+    }
+  }
+  function keyStatus() {
+    const k = readApiKey();
+    if (!k) return { configured: false, last4: "" };
+    return { configured: true, last4: k.length >= 4 ? k.slice(-4) : "****" };
+  }
+  function saveApiKey(rawKey) {
+    const k = String(rawKey || "").trim();
+    if (!k || k.length < 8 || k.length > 128 || /\s/.test(k)) {
+      return { ok: false, error: "That does not look like a valid setlist.fm API key." };
+    }
+    mkdirSync4(dataDir, { recursive: true });
+    const tmp = keyFile + ".tmp";
+    writeFileSync4(tmp, JSON.stringify({ apiKey: k, savedAt: Date.now() }), { mode: 384 });
+    chmodSync(tmp, 384);
+    renameSync4(tmp, keyFile);
+    return { ok: true, ...keyStatus() };
+  }
+  function clearApiKey() {
+    try {
+      if (existsSync3(keyFile)) unlinkSync4(keyFile);
+    } catch {
+    }
+    return { ok: true, configured: false, last4: "" };
+  }
+  async function mbFetchJson(url) {
+    const wait = mbMinIntervalMs - (Date.now() - mbLastAt);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    mbLastAt = Date.now();
+    const res = await fetchImpl(url, {
+      headers: {
+        "User-Agent": MB_USER_AGENT,
+        "Accept": "application/json"
+      }
+    });
+    if (!res.ok) return null;
+    return res.json();
+  }
+  async function setlistFetchJson(pathAndQuery, apiKey) {
+    const res = await fetchImpl(setlistBase + pathAndQuery, {
+      headers: {
+        "x-api-key": apiKey,
+        "Accept": "application/json"
+      }
+    });
+    if (res.status === 401 || res.status === 403) throw Object.assign(new Error("Your setlist.fm API key was rejected. Check it in Settings."), { code: "BAD_KEY" });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`setlist.fm returned HTTP ${res.status}`);
+    return res.json();
+  }
+  async function fetchBandSetlists(bandName) {
+    const band = cleanStr(bandName, 100);
+    if (!band) return { ok: false, error: "Enter a band name first." };
+    const apiKey = readApiKey();
+    if (!apiKey) {
+      return {
+        ok: true,
+        configured: false,
+        needsKey: true,
+        band,
+        message: "Add a free setlist.fm API key in \u2630 \u203A Settings to pull live setlists and play counts.",
+        latestSetlist: null,
+        bandSongs: []
+      };
+    }
+    const cacheKey = "band:" + normalizeSongName(band);
+    const cached = getCached(cacheKey);
+    if (cached) return cached;
+    try {
+      const search = await setlistFetchJson(`/search/artists?artistName=${encodeURIComponent(band)}&sort=relevance`, apiKey);
+      const artists = Array.isArray(search?.artist) ? search.artist : [];
+      if (!artists.length) {
+        return { ok: true, configured: true, band, artist: null, latestSetlist: null, bandSongs: [], message: `Couldn't find "${band}" on setlist.fm.` };
+      }
+      const normBand = normalizeSongName(band);
+      const artist = artists.find((a) => normalizeSongName(a.name) === normBand) || artists[0];
+      const mbid = artist.mbid;
+      const allSetlists = [];
+      let totalShowsKnown = 0;
+      for (let p = 1; p <= maxPages; p += 1) {
+        const page = await setlistFetchJson(`/artist/${encodeURIComponent(mbid)}/setlists?p=${p}`, apiKey);
+        if (!page || !Array.isArray(page.setlist) || !page.setlist.length) break;
+        if (p === 1) totalShowsKnown = Number(page.total) || page.setlist.length;
+        allSetlists.push(...page.setlist);
+        if (allSetlists.length >= totalShowsKnown) break;
+      }
+      const songCounts = /* @__PURE__ */ new Map();
+      let latestSetlist = null;
+      for (const sl of allSetlists) {
+        const songs = extractSetlistSongs(sl);
+        if (!latestSetlist && songs.length) {
+          const d = parseSetlistDate(sl.eventDate);
+          latestSetlist = {
+            date: d?.label || sl.eventDate || "",
+            venue: cleanStr(sl.venue?.name, 100),
+            city: cleanStr(sl.venue?.city?.name, 60),
+            songs
+          };
+        }
+        for (const s of songs) {
+          const k = normalizeSongName(s);
+          const prev = songCounts.get(k);
+          if (prev) prev.count += 1;
+          else songCounts.set(k, { name: s, count: 1 });
+        }
+      }
+      const bandSongs = [...songCounts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).map((x) => x.name).slice(0, 150);
+      const result = {
+        ok: true,
+        configured: true,
+        band: artist.name || band,
+        artist: { mbid, name: artist.name || band },
+        latestSetlist,
+        bandSongs,
+        totalShowsKnown,
+        _setlists: allSetlists
+        // kept in server cache only; stripped before sending to client
+      };
+      setCached(cacheKey, result, 15 * 60 * 1e3);
+      return result;
+    } catch (err) {
+      return { ok: false, configured: true, error: err?.message || "Could not reach setlist.fm right now." };
+    }
+  }
+  async function getBandInfo(bandName) {
+    const res = await fetchBandSetlists(bandName);
+    if (!res || !res._setlists) return res;
+    const { _setlists, ...publicRes } = res;
+    return publicRes;
+  }
+  async function getSongFacts({ band: rawBand, song: rawSong } = {}) {
+    const band = cleanStr(rawBand, 100);
+    const song = cleanStr(rawSong, 120);
+    if (!band || !song) return { ok: false, error: "Pick a band and a song first." };
+    const factCacheKey = "facts:" + normalizeSongName(band) + "::" + normalizeSongName(song);
+    const cached = getCached(factCacheKey);
+    if (cached) return cached;
+    let stats = null;
+    let configured = Boolean(readApiKey());
+    let setlistNote = "";
+    if (configured) {
+      const bandData = await fetchBandSetlists(band);
+      if (bandData?.ok && Array.isArray(bandData._setlists)) {
+        stats = computeSongStats(bandData._setlists, song, { totalShowsKnown: bandData.totalShowsKnown || 0 });
+      } else if (bandData?.error) {
+        setlistNote = bandData.error;
+      }
+    } else {
+      setlistNote = "Add a free setlist.fm API key in \u2630 \u203A Settings for play counts, last played, debut, and bustout stats.";
+    }
+    let albumInfo = null;
+    try {
+      const q = `recording:"${song.replace(/"/g, "")}" AND artist:"${band.replace(/"/g, "")}"`;
+      const mbJson = await mbFetchJson(`${mbBase}/recording/?query=${encodeURIComponent(q)}&fmt=json&limit=5`);
+      albumInfo = parseMusicBrainzAlbum(mbJson, band);
+    } catch {
+    }
+    const result = {
+      ok: true,
+      configured,
+      band,
+      song,
+      album: albumInfo?.album || "",
+      releaseDate: albumInfo?.releaseDate || "",
+      stats,
+      note: setlistNote
+    };
+    setCached(factCacheKey, result, 60 * 60 * 1e3);
+    return result;
+  }
+  return {
+    keyStatus,
+    saveApiKey,
+    clearApiKey,
+    getBandInfo,
+    getSongFacts
   };
 }
 
@@ -2877,6 +3250,7 @@ function startPushServer({
   mediaOptions = {},
   photoOptions = {},
   fileOptions = {},
+  songFactsOptions = {},
   log = (line) => console.log(`[eyes-push] ${line}`)
 } = {}) {
   let writable = true;
@@ -2887,6 +3261,7 @@ function startPushServer({
   const photos = createPhotoStore(dataDir, { maxAgeMs: photoExpiryDays > 0 ? photoExpiryDays * 86400 * 1e3 : 0, ...photoOptions });
   const fileExpiryDays = Number(process.env.EYES_FILE_EXPIRY_DAYS || 0);
   const files = createFileStore(dataDir, { maxAgeMs: fileExpiryDays > 0 ? fileExpiryDays * 86400 * 1e3 : 0, ...fileOptions });
+  const songFacts = createSongFactsService({ dataDir, fetchImpl, ...songFactsOptions });
   const runSweep = () => {
     try {
       const r = media.sweep();
@@ -2898,17 +3273,17 @@ function startPushServer({
   const sweepTimer = setInterval(runSweep, mediaOptions.sweepEveryMs || SWEEP_EVERY_MS);
   sweepTimer.unref?.();
   const searchSent = /* @__PURE__ */ new Map();
-  const keyFile = join4(dataDir, "vapid.json");
+  const keyFile = join5(dataDir, "vapid.json");
   let subsLocked = false;
-  const subsFile = join4(dataDir, "subscriptions.json");
+  const subsFile = join5(dataDir, "subscriptions.json");
   function save(file, value) {
     if (file === subsFile && subsLocked) return false;
     try {
-      mkdirSync4(dataDir, { recursive: true });
+      mkdirSync5(dataDir, { recursive: true });
       const temp = `${file}.tmp`;
-      writeFileSync4(temp, JSON.stringify(value), { mode: 384 });
-      chmodSync(temp, 384);
-      renameSync4(temp, file);
+      writeFileSync5(temp, JSON.stringify(value), { mode: 384 });
+      chmodSync2(temp, 384);
+      renameSync5(temp, file);
       writable = true;
       return true;
     } catch {
@@ -2920,7 +3295,7 @@ function startPushServer({
   function load(file) {
     let text;
     try {
-      text = readFileSync4(file, "utf8");
+      text = readFileSync5(file, "utf8");
     } catch (error) {
       if (error.code === "ENOENT") return { missing: true };
       return { unreadable: true };
@@ -2939,7 +3314,7 @@ function startPushServer({
     log("warning: the saved notification key exists but could not be read; using a temporary key and NOT changing the saved file");
   } else if (jwk && jwk.crv === "P-256" && jwk.d) {
     try {
-      chmodSync(keyFile, 384);
+      chmodSync2(keyFile, 384);
     } catch {
     }
   } else if (!keyLoad.missing) {
@@ -3059,7 +3434,7 @@ function startPushServer({
         reply(res, 404, { error: "not found" });
         return;
       }
-      if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket"].includes(path)) {
+      if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
         reply(res, 404, { error: "not found" });
         return;
       }
@@ -3134,6 +3509,31 @@ function startPushServer({
       }
       if (path === "/push/file-ticket") {
         const result = files.ticket(me, input);
+        reply(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (path === "/push/setlist-key") {
+        const act = typeof input.action === "string" ? input.action : "status";
+        if (act === "set") {
+          const result = songFacts.saveApiKey(input.apiKey);
+          reply(res, result.ok ? 200 : 400, result);
+        } else if (act === "clear") {
+          reply(res, 200, songFacts.clearApiKey());
+        } else {
+          reply(res, 200, { ok: true, ...songFacts.keyStatus() });
+        }
+        return;
+      }
+      if (path === "/push/songfacts-band") {
+        const result = await songFacts.getBandInfo(typeof input.band === "string" ? input.band : "");
+        reply(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (path === "/push/songfacts-facts") {
+        const result = await songFacts.getSongFacts({
+          band: typeof input.band === "string" ? input.band : "",
+          song: typeof input.song === "string" ? input.song : ""
+        });
         reply(res, result.ok ? 200 : 400, result);
         return;
       }
@@ -3250,8 +3650,8 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
   if (isRoot) {
     [uid, gid] = runAs.split(":").map(Number);
     if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid === 0) throw new Error("EYES_PUSH_RUN_AS must be a non-root uid:gid");
-    attempt("create the data folder", () => mkdirSync4(dataDir, { recursive: true }));
-    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join4(dataDir, name))]) {
+    attempt("create the data folder", () => mkdirSync5(dataDir, { recursive: true }));
+    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join5(dataDir, name))]) {
       const info = owned(path);
       if (!info || info.link) continue;
       if (info.uid !== uid || info.gid !== gid) attempt(`give ${path === dataDir ? "the data folder" : "a data file"} to uid ${uid}`, () => lchownSync(path, uid, gid));
@@ -3262,14 +3662,14 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
     if (process.getuid() === 0) warn("still running as root");
   }
   const me = typeof process.getuid === "function" ? process.getuid() : null;
-  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join4(dataDir, name), 384])]) {
+  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join5(dataDir, name), 384])]) {
     const info = owned(path);
     if (!info || info.link) continue;
     if (me !== null && info.uid !== me) {
       warn("a data file belongs to another user; leaving its permissions alone");
       continue;
     }
-    attempt("set private permissions", () => chmodSync(path, mode));
+    attempt("set private permissions", () => chmodSync2(path, mode));
   }
   if (!isRoot) return "not-root";
   return process.getuid() === 0 ? "root" : "dropped";
