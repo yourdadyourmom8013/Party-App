@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.4.4"
+version: "2.4.6"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,13 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 2.4.6:
+  - Watch tab with nothing chosen and a scene picked (for example the cabin): your scene stays as the backdrop, but the empty player box on top of it is now hidden. Play, Resync, Full screen and the progress bar are hidden until you pick a video. More and the menu still work.
+  - Full screen on the Watch tab: on iPhone it fills the screen inside the app, with an Exit full screen button and a hint to turn the phone sideways.
+  - Helper: fixed a false alarm where the Umbrel helper said the message relay was down (and sent "hasn't come back" alerts) while messages were going through.
+  - Helper: a saved outage from before a restart can no longer make the 5-minute alert fire right after the restart.
+  - Chat: web links (http/https) in messages are now tappable and open in a new tab.
+
   Version 2.4.4:
   - Fixed the menu (and other pop-up sheets) appearing underneath the video player on the Watch tab. Menus now always sit on top of the video and can be tapped.
   - Watch tab: when nothing is chosen to play, the empty TV is hidden and the screen says "Pick something to watch".

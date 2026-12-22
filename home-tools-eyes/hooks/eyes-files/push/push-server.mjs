@@ -1435,6 +1435,7 @@ function createHealthLoop({
         p.down = true;
         p.downSince = Number(resume.since) || now();
         p.selfHealed = Boolean(resume.selfHealed);
+        p.alertFrom = now();
       }
     }
     if (!ok) {
@@ -1445,7 +1446,7 @@ function createHealthLoop({
         log.setOpenDown(key, { since: p.downSince, selfHealed: false });
         log.add(key + "-down", key === "stream" ? "Boy Band's Live TV helper stopped answering. I'm watching for it to come back." : "Boy Band's message relay stopped answering. Messages may be delayed until it comes back.", "problem");
       }
-      if (p.down && now() - p.downSince > 5 * 60 * 1e3) {
+      if (p.down && now() - Math.max(p.downSince, p.alertFrom || 0) > 5 * 60 * 1e3) {
         const wasNeeded = Boolean(log.needsYou()[key]);
         log.setNeedsYou(key, true);
         if (!wasNeeded) {
@@ -1459,6 +1460,7 @@ function createHealthLoop({
     if (p.down) {
       p.down = false;
       const secs = Math.max(1, Math.round((now() - p.downSince) / 1e3));
+      p.alertFrom = 0;
       log.setNeedsYou(key, false);
       const text = key === "stream" ? "Boy Band's Live TV helper stopped answering and came back on its own" + (p.selfHealed ? " after restarting itself" : "") + " (after about " + secs + " s). Everything's fine now." : "Boy Band's message relay stopped answering and came back (after about " + secs + " s). Everything's fine now.";
       log.add(key + "-back", text, "fixed");
@@ -3646,7 +3648,7 @@ function startPushServer({
         ws = new WebSocket(relayWsUrl);
         ws.addEventListener("open", () => {
           try {
-            ws.send(JSON.stringify(["REQ", "caretaker", { limit: 0 }]));
+            ws.send(JSON.stringify(["REQ", "caretaker", { limit: 1 }]));
           } catch {
             finish(false);
           }
