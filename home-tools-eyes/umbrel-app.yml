@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.4.6"
+version: "2.4.8"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,10 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 2.4.8:
+  - Watch tab with Audience mode on and nothing chosen: tapping More/Less no longer rebuilds the screen or switches Audience mode off, so the crowd keeps playing. Other redraws of the screen no longer switch Audience mode off either; a leftover Audience mode is still cleared when you arrive on the Watch or Live TV screen.
+  - Watch tab with nothing chosen: "Pick something to watch" is shown once, not twice.
+
   Version 2.4.6:
   - Watch tab with nothing chosen and a scene picked (for example the cabin): your scene stays as the backdrop, but the empty player box on top of it is now hidden. Play, Resync, Full screen and the progress bar are hidden until you pick a video. More and the menu still work.
   - Full screen on the Watch tab: on iPhone it fills the screen inside the app, with an Exit full screen button and a hint to turn the phone sideways.
