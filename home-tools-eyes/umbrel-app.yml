@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.4.8"
+version: "2.6.0"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,18 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 2.6.0:
+  - Chat: an unsent message stays in the message box when you switch to another screen in the app, until you send it. The big Send button is unchanged.
+  - Chat: you can add or paste several photos or GIFs before tapping Send. They wait above the message box, each can be removed, and Send sends them together. Up to 10 at a time.
+  - Find a show, "Share a video from your phone": new "Paste a link" button next to "Choose a video". Paste a copied video link and share it without saving the video to your phone first. It works the same as the Paste box on the Watch tab.
+  - Fixed: picking a video from Find a show (or sharing a link there) did nothing if the Watch tab had already been opened since the app was loaded.
+
+  Version 2.5.0 (cleanup):
+  - Watch tab: sharing a "Listen with" link (for example nugs) with nothing picked no longer brings back the empty black player box over your scene. An old YouTube error message no longer stays on screen after a listen link is shared, its card is closed, or the watch ends.
+  - Watch tab spacing: "Pick something to watch" and "About shared videos" no longer touch the left edge, the More button sits at the left instead of floating in the middle, the Paste box gets its own full-width row, and the venue and Auto cutaways menus get a full row each so their text is not cut off.
+  - Double-tapping the screen no longer zooms the whole page. Text boxes still work, and tapping a photo still opens it.
+  - Settings > Helper: new "Show blink counter (for fixing Audience mode)" switch, off by default. It shows a small box of redraw counts so the Audience mode blink can be recorded and diagnosed.
+
   Version 2.4.8:
   - Watch tab with Audience mode on and nothing chosen: tapping More/Less no longer rebuilds the screen or switches Audience mode off, so the crowd keeps playing. Other redraws of the screen no longer switch Audience mode off either; a leftover Audience mode is still cleared when you arrive on the Watch or Live TV screen.
   - Watch tab with nothing chosen: "Pick something to watch" is shown once, not twice.
