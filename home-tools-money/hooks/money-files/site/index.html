@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Family Money">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Family Money</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <section id="pick" class="pick" hidden>
+    <div class="pick-icon" aria-hidden="true">💬</div>
+    <h1>Family Money</h1>
+    <p class="pick-sub">Who's using this phone?</p>
+    <button class="big justin" data-who="Justin">I'm Justin</button>
+    <button class="big katie" data-who="Katie">I'm Katie</button>
+    <p class="pick-note">This phone will remember. You can change it later with the small link in the corner.</p>
+  </section>
+
+  <section id="chat" class="chat" hidden>
+    <header class="top">
+      <div class="top-row">
+        <div class="avatar" id="avatar" aria-hidden="true">💰</div>
+        <div class="title"><div class="title-name">Family Money</div><div class="title-who" id="titleWho"></div></div>
+        <button class="corner settings-link" id="openSettings" aria-label="Settings and Helper">⚙️</button>
+        <button class="corner" id="switchWho">Not you?</button>
+      </div>
+      <div class="progress" id="progressBox">
+        <div class="progress-text" id="progressText"></div>
+        <div class="bar" aria-hidden="true"><div class="bar-fill" id="barFill"></div></div>
+        <div class="section" id="sectionText"></div>
+      </div>
+      <nav class="tabs" aria-label="Mode">
+        <button class="tab" id="tabSetup" data-mode="setup">📝 Setup questions</button>
+        <button class="tab" id="tabLog" data-mode="log">🧾 Log spending</button>
+      </nav>
+    </header>
+    <div class="conn-banner" id="connBanner" role="status" hidden></div>
+    <main class="messages" id="messages" aria-live="polite"></main>
+    <footer class="composer">
+      <div class="private-row" id="privateRow">
+        <button class="private-toggle" id="privateToggle" aria-pressed="false">🔒 Keep private</button>
+        <span class="private-help" id="privateHelp">Off</span>
+      </div>
+      <form class="input-row" id="form" autocomplete="off">
+        <input id="input" type="text" inputmode="text" enterkeyhint="send" placeholder="Type your answer" aria-label="Your answer">
+        <button class="send" id="sendBtn" type="submit" aria-label="Send">↑</button>
+      </form>
+      <div class="mic-hint">Tip: tap the 🎤 microphone on your keyboard to say your answer.</div>
+    </footer>
+  </section>
+
+  <section id="settings" class="settings" hidden>
+    <header class="top">
+      <div class="top-row">
+        <button class="corner back" id="closeSettings">‹ Back</button>
+        <div class="title"><div class="title-name">Settings</div></div>
+      </div>
+    </header>
+    <main class="settings-body">
+      <section class="card" id="helperCard">
+        <h2>🛟 Helper</h2>
+        <p class="fine">Watches this phone and your Umbrel for stuck parts, fixes what it safely can, and keeps a short list of what happened.</p>
+        <p class="helper-status" id="helperStatus" role="status">Checking…</p>
+        <p class="fine" id="helperUnreachable" hidden>This phone can't reach your Umbrel. Is Tailscale on?</p>
+        <ul class="helper-checks" id="helperChecks"></ul>
+        <h3>Recent</h3>
+        <ul class="helper-list" id="helperIncidents"></ul>
+        <button class="choice primary" id="helperCopy" type="button">Copy report for help</button>
+        <p class="fine" id="helperNote" aria-live="polite"></p>
+        <textarea class="report-text" id="helperReportText" readonly rows="8" hidden aria-label="Helper report"></textarea>
+      </section>
+      <section class="card">
+        <h2>About</h2>
+        <p class="fine" id="aboutVersion">Family Money</p>
+        <p class="fine">Answers are saved by the same Finance scripts Murmur uses. No AI, and nothing leaves your Umbrel.</p>
+      </section>
+    </main>
+  </section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

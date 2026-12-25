@@ -1,0 +1,44 @@
+version: "3.7"
+
+# Family Money 0.2.0. A tiny no-AI texting-style page for the family finance setup
+# questions and spending log. The program and pages live in hooks/money-files so the
+# Umbrel Update button refreshes them.
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: home-tools-money_web_1
+      APP_PORT: 8080
+      # Umbrel login stays on. Only the files an iPhone fetches without cookies when
+      # the page is added to the Home Screen are let through (same as Murmur).
+      PROXY_AUTH_WHITELIST: "/manifest.webmanifest,/favicon.svg,/icon-180.png,/icon-192.png,/icon-512.png"
+
+  web:
+    # Stock Python. Standard library only, nothing is downloaded or installed.
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    user: "1000:1000"
+    restart: on-failure
+    command: ["python3", "/app/server.py"]
+    environment:
+      FINANCE_DIR: /finance
+      STATE_DIR: /data
+      PORT: "8080"
+      PYTHONDONTWRITEBYTECODE: "1"
+    # Loopback only, for an optional private Tailscale Serve address (like Boy Band).
+    # Not reachable from the home network or the internet.
+    ports:
+      - "127.0.0.1:8798:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${APP_DATA_DIR}/hooks/money-files:/app:ro
+      - ${APP_DATA_DIR}/data:/data
+      # The live Finance folder that Murmur's built-in Hermes uses.
+      # Hermes sees it as /opt/data/workspace/Finance. Read-write, because answers
+      # and spending are saved there through its own wizard.py.
+      - ${APP_DATA_DIR}/../murmur/data/hermes/workspace/Finance:/finance:rw

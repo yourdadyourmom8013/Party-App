@@ -1,0 +1,39 @@
+manifestVersion: 1
+id: home-tools-money
+category: finance
+name: Family Money
+version: "0.2.0"
+tagline: Quick setup questions and spending log for Justin and Katie, no AI
+description: >-
+  Family Money is a simple texting-style page for the family finance files that Murmur uses.
+  Tap "I'm Justin" or "I'm Katie", then answer the setup questions one at a time with big buttons
+  like "Same as before", "Skip for now" and "Keep private", or type or dictate an answer.
+  Each answer is saved right away by the same wizard.py that Murmur uses, and you can undo your last answer.
+
+
+  After setup, or anytime, use "Log spending": type something like "45 groceries" or "got paid 1650.26".
+  There is no AI, so replies are instant. Nothing is sent anywhere outside your Umbrel.
+  Private entries follow the same rules as the Finance scripts: the other person only sees the rolled-up private line.
+
+
+  Murmur stays available for bigger, open-ended money questions.
+
+
+  It needs access to Murmur's Finance folder (Apps > murmur > data > hermes > workspace > Finance).
+developer: Justin
+website: ""
+dependencies: []
+repo: https://github.com/yourdadyourmom8013/Party-App
+support: https://github.com/yourdadyourmom8013/Party-App/issues
+gallery: []
+port: 8798
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+releaseNotes: >-
+  Adds a Helper, like the one in Boy Band. Tap the gear, then Helper, to see a short
+  plain-English list of what it checked and fixed. If this phone can't reach your Umbrel,
+  your answer is kept on the phone and sent once it's back, without saving it twice.
+  If the Finance folder is missing or can't be saved to, the Helper says so and tells you
+  what to pass along. It never changes the Finance files on its own.
+  Everything else works the same as 0.1.0.
