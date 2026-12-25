@@ -223,3 +223,15 @@ input[type=date], input[type=time], input[type=text], textarea, select { font-si
 /* 0.10.0: Notes checklist "+" is a big, easy-to-tap button */
 .note-chk-add { margin-top: .5rem; }
 .note-chk-add button { flex: 1; min-height: 2.75rem; padding: .4rem .8rem; font-size: 1rem; }
+
+/* 0.11.0: chat message box grows with the text (JS sets the height, up to about 5 lines) */
+.composer { align-items: flex-end; }
+.composer textarea { resize: none; overflow-y: hidden; line-height: 1.35; max-height: none; box-sizing: border-box; }
+/* 0.11.0: title / grocery fields wrap long text onto more lines instead of hiding it */
+textarea.wrapfield { resize: none; overflow: hidden; line-height: 1.35; min-height: 2.6rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.add textarea.wrapfield { flex: 1; min-width: 0; width: auto; }
+.add { align-items: flex-end; }
+
+/* 0.11.0: while the keyboard is open the app fits the visible area, so the compose bar sits right above the keyboard */
+html.kb-sized .app { position: fixed; left: 0; right: 0; top: var(--app-top, 0px); height: var(--app-h, 100%); }
+html.kb-sized .sheet, html.kb-sized .ask { top: var(--app-top, 0px); height: var(--app-h, 100%); bottom: auto; }

@@ -1,9 +1,12 @@
-/* Look / theme definitions (Family 0.10.0). Self-contained module, paired with themes.js. Reusable in other apps.
+/* Look / theme definitions (Family 0.11.0). Self-contained module, paired with themes.js. Reusable in other apps.
    Load AFTER the app's own stylesheet. Each look is selected by <html data-theme="...">.
    Variables used by Family: --bg --fg --muted --line --bubble --mine --card --green (accent).
-   Extra variables for looks: --on-accent (text on accent-coloured buttons), --accent-soft (light accent tint),
-   --danger (overdue / delete red), --banner-bg/--banner-fg, --bad-bg/--bad-fg.
-   Contrast: every text/background pair in Dark and Holiday is at least 4.5:1 (WCAG AA). Classic is unchanged. */
+   Extra variables: --on-accent (text on accent-coloured buttons), --accent-soft/--accent-soft2 (tints),
+   --danger (overdue / delete red), --banner-bg/--banner-fg, --bad-bg/--bad-fg,
+   --head (header title colour), --tab-on (selected bottom tab), --stripe (top bar underline),
+   --deco / --deco-color / --deco-opacity (static top bar decoration),
+   --input-bg / --input-border / --input-focus / --placeholder (text boxes, 0.11.0).
+   Contrast: every look except Classic keeps text at WCAG AA (4.5:1) or better; typed text in boxes is 7:1 or better. */
 
 /* ---------- Classic: the current look (follows the phone's own light/dark setting, as before) ---------- */
 :root, :root[data-theme="classic"] {
@@ -11,9 +14,11 @@
   --green: #1f7a35; --bg: #fff; --fg: #111; --muted: #6b6b6b; --line: #8884; --bubble: #eef1ee; --mine: #1f7a35; --card: #f6f7f6;
   --on-accent: #fff; --accent-soft: #1f7a3522; --accent-soft2: #1f7a3533; --danger: #b3261e;
   --banner-bg: #fff1c2; --banner-fg: #5a4300; --bad-bg: #ffd9d6; --bad-fg: #7a0d05;
+  --input-bg: #fbfdfb; --input-border: #1f7a3540; --input-focus: #1f7a35; --placeholder: #5f6368;
 }
 @media (prefers-color-scheme: dark) {
-  :root, :root[data-theme="classic"] { --bg: #111; --fg: #eee; --muted: #a0a0a0; --bubble: #262a27; --card: #1b1e1c; }
+  :root, :root[data-theme="classic"] { --bg: #111; --fg: #eee; --muted: #a0a0a0; --bubble: #262a27; --card: #1b1e1c;
+    --input-bg: #161a17; --input-border: #6fcf8a55; --input-focus: #6fcf8a; --placeholder: #a8ada9; }
 }
 
 /* ---------- Dark ---------- */
@@ -22,15 +27,95 @@
   --green: #6fcf8a; --bg: #121212; --fg: #eeeeee; --muted: #b3b3b3; --line: #8886; --bubble: #262a27; --mine: #1f6b34; --card: #1c1f1d;
   --on-accent: #0b1f10; --accent-soft: #6fcf8a2e; --accent-soft2: #6fcf8a40; --danger: #ff8a80;
   --banner-bg: #3d3416; --banner-fg: #ffe7a3; --bad-bg: #4a1a16; --bad-fg: #ffd2cd;
+  --input-bg: #1a221c; --input-border: #6fcf8a66; --input-focus: #6fcf8a; --placeholder: #b3b3b3;
 }
 
-/* ---------- Holiday: warm paper background, red / green / gold accents ---------- */
-:root[data-theme="holiday"] {
+/* ---------- Christmas (called "Holiday" in 0.10.0) ---------- */
+:root[data-theme="christmas"], :root[data-theme="holiday"] {
   color-scheme: light;
   --green: #1d6b33; --bg: #fffdf7; --fg: #1c1c1c; --muted: #5f5a52; --line: #b3261e40; --bubble: #f3ece0; --mine: #1d6b33; --card: #fbf3e4;
   --on-accent: #fff; --accent-soft: #1d6b3322; --accent-soft2: #1d6b3333; --danger: #a3201a;
   --banner-bg: #fff1c2; --banner-fg: #5a4300; --bad-bg: #ffd9d6; --bad-fg: #7a0d05;
-  --holiday-red: #b3261e; --holiday-gold: #d4a017;
+  --head: #b3261e; --tab-on: #b3261e; --stripe: repeating-linear-gradient(90deg, #b3261e 0 14px, #d4a017 14px 20px, #1d6b33 20px 34px, #d4a017 34px 40px);
+  --deco: "\2744   \2745   \2746   \2744   \2745"; --deco-color: #b3261e; --deco-opacity: .28;
+  --input-bg: #fdf6f5; --input-border: #b3261e55; --input-focus: #b3261e; --placeholder: #5f5a52;
+}
+
+/* ---------- New Year's: gold, silver and black ---------- */
+:root[data-theme="newyear"] {
+  color-scheme: dark;
+  --green: #e6c35c; --bg: #0e0e10; --fg: #f2f2f2; --muted: #c4c7ce; --line: #c8ccd455; --bubble: #1f1f24; --mine: #6b5316; --card: #1a1a1e;
+  --on-accent: #1a1405; --accent-soft: #e6c35c2e; --accent-soft2: #e6c35c40; --danger: #ff8a80;
+  --banner-bg: #3d3416; --banner-fg: #ffe7a3; --bad-bg: #4a1a16; --bad-fg: #ffd2cd;
+  --head: #e6c35c; --tab-on: #e6c35c; --stripe: repeating-linear-gradient(90deg, #e6c35c 0 16px, #c8ccd4 16px 32px);
+  --deco: "\2726  \2727  \2726  \2727  \2726"; --deco-color: #e6c35c; --deco-opacity: .45;
+  --input-bg: #1b1b20; --input-border: #e6c35c66; --input-focus: #e6c35c; --placeholder: #c4c7ce;
+}
+
+/* ---------- Valentine's Day: pinks and reds ---------- */
+:root[data-theme="valentine"] {
+  color-scheme: light;
+  --green: #b0124a; --bg: #fff6f8; --fg: #2a0d17; --muted: #6e4a57; --line: #c2185b40; --bubble: #fbe3ea; --mine: #b0124a; --card: #fdebf0;
+  --on-accent: #fff; --accent-soft: #b0124a22; --accent-soft2: #b0124a33; --danger: #a3201a;
+  --banner-bg: #fff1c2; --banner-fg: #5a4300; --bad-bg: #ffd9d6; --bad-fg: #7a0d05;
+  --head: #b0124a; --tab-on: #b0124a; --stripe: repeating-linear-gradient(90deg, #e75480 0 16px, #f8d7e0 16px 24px, #c2185b 24px 40px);
+  --deco: "\2665  \2661  \2665  \2661  \2665"; --deco-color: #c2185b; --deco-opacity: .35;
+  --input-bg: #fff0f4; --input-border: #c2185b55; --input-focus: #b0124a; --placeholder: #6e4a57;
+}
+
+/* ---------- St. Patrick's Day: greens and gold ---------- */
+:root[data-theme="patrick"] {
+  color-scheme: light;
+  --green: #1e6b34; --bg: #f5fbf3; --fg: #102414; --muted: #4f6353; --line: #1e6b3440; --bubble: #e2f1df; --mine: #1e6b34; --card: #eaf5e6;
+  --on-accent: #fff; --accent-soft: #1e6b3422; --accent-soft2: #1e6b3433; --danger: #a3201a;
+  --banner-bg: #fff1c2; --banner-fg: #5a4300; --bad-bg: #ffd9d6; --bad-fg: #7a0d05;
+  --head: #1e6b34; --tab-on: #1e6b34; --stripe: repeating-linear-gradient(90deg, #1e6b34 0 18px, #d4a017 18px 26px);
+  --deco: "\2618  \2618  \2618  \2618"; --deco-color: #1e6b34; --deco-opacity: .35;
+  --input-bg: #eef7ec; --input-border: #1e6b3455; --input-focus: #1e6b34; --placeholder: #4f6353;
+}
+
+/* ---------- Easter: soft pastels ---------- */
+:root[data-theme="easter"] {
+  color-scheme: light;
+  --green: #6a4f96; --bg: #fdfbff; --fg: #241d2e; --muted: #5f566b; --line: #7b5ea740; --bubble: #f1eaf9; --mine: #6a4f96; --card: #f6f0fb;
+  --on-accent: #fff; --accent-soft: #6a4f9622; --accent-soft2: #6a4f9633; --danger: #a3201a;
+  --banner-bg: #fff1c2; --banner-fg: #5a4300; --bad-bg: #ffd9d6; --bad-fg: #7a0d05;
+  --head: #6a4f96; --tab-on: #6a4f96; --stripe: repeating-linear-gradient(90deg, #f6c6d8 0 14px, #c9ecd2 14px 28px, #fbe9b0 28px 42px, #cfc6f0 42px 56px);
+  --deco: "\2022  \25CF  \2022  \25CF  \2022"; --deco-color: #7b5ea7; --deco-opacity: .35;
+  --input-bg: #f8f3fc; --input-border: #7b5ea755; --input-focus: #6a4f96; --placeholder: #5f566b;
+}
+
+/* ---------- Fourth of July: red, white and blue ---------- */
+:root[data-theme="july4"] {
+  color-scheme: light;
+  --green: #1f3f8f; --bg: #f8f9fd; --fg: #11162a; --muted: #4f566b; --line: #1f3f8f40; --bubble: #e7ebf7; --mine: #1f3f8f; --card: #eef1fa;
+  --on-accent: #fff; --accent-soft: #1f3f8f22; --accent-soft2: #1f3f8f33; --danger: #a3201a;
+  --banner-bg: #fff1c2; --banner-fg: #5a4300; --bad-bg: #ffd9d6; --bad-fg: #7a0d05;
+  --head: #1f3f8f; --tab-on: #b22234; --stripe: repeating-linear-gradient(90deg, #b22234 0 16px, #ffffff 16px 24px, #1f3f8f 24px 40px);
+  --deco: "\2605  \2606  \2605  \2606  \2605"; --deco-color: #b22234; --deco-opacity: .35;
+  --input-bg: #f1f3fb; --input-border: #1f3f8f55; --input-focus: #1f3f8f; --placeholder: #4f566b;
+}
+
+/* ---------- Halloween: orange, purple and black ---------- */
+:root[data-theme="halloween"] {
+  color-scheme: dark;
+  --green: #f28c28; --bg: #141116; --fg: #f3ede6; --muted: #c2b8c9; --line: #8e5bd666; --bubble: #26202b; --mine: #7a3e0a; --card: #1e1a22;
+  --on-accent: #1d1005; --accent-soft: #f28c282e; --accent-soft2: #f28c2840; --danger: #ff8a80;
+  --banner-bg: #3d3416; --banner-fg: #ffe7a3; --bad-bg: #4a1a16; --bad-fg: #ffd2cd;
+  --head: #f28c28; --tab-on: #f28c28; --stripe: repeating-linear-gradient(90deg, #f28c28 0 16px, #8e5bd6 16px 32px);
+  --deco: "\25B2  \25B2  \25B2  \25B2"; --deco-color: #f28c28; --deco-opacity: .4;
+  --input-bg: #221c26; --input-border: #f28c2866; --input-focus: #f28c28; --placeholder: #c2b8c9;
+}
+
+/* ---------- Thanksgiving: autumn browns, oranges and golds ---------- */
+:root[data-theme="thanksgiving"] {
+  color-scheme: light;
+  --green: #8a4b1f; --bg: #fffaf3; --fg: #2b1a10; --muted: #6b5544; --line: #8a4b1f40; --bubble: #f6eadb; --mine: #8a4b1f; --card: #f9efe2;
+  --on-accent: #fff; --accent-soft: #8a4b1f22; --accent-soft2: #8a4b1f33; --danger: #a3201a;
+  --banner-bg: #fff1c2; --banner-fg: #5a4300; --bad-bg: #ffd9d6; --bad-fg: #7a0d05;
+  --head: #8a4b1f; --tab-on: #8a4b1f; --stripe: repeating-linear-gradient(90deg, #8a4b1f 0 16px, #d4a017 16px 24px, #c8651b 24px 40px);
+  --deco: "\2767  \2767  \2767  \2767"; --deco-color: #c8651b; --deco-opacity: .4;
+  --input-bg: #fdf4ea; --input-border: #8a4b1f55; --input-focus: #8a4b1f; --placeholder: #6b5544;
 }
 
 /* Hard-coded colours in the app stylesheet, mapped to the variables above (Classic keeps exactly the same colours). */
@@ -38,47 +123,57 @@
 .banner.bad { background: var(--bad-bg); color: var(--bad-fg); }
 .item.overdue .due { color: var(--danger); }
 button.danger { background: var(--danger); color: #fff; }
-:root[data-theme="dark"] button.danger { color: #1a0503; }
+:root[data-theme="dark"] button.danger, :root[data-theme="newyear"] button.danger, :root[data-theme="halloween"] button.danger { color: #1a0503; }
 .pkgrid button.pk.rng { background: var(--accent-soft2); }
 .note-rxbar button.on { background: var(--accent-soft); }
 
-/* Dark: accent-coloured controls use dark text on the light-green accent */
-:root[data-theme="dark"] button.primary,
-:root[data-theme="dark"] .month button.day.sel,
-:root[data-theme="dark"] .rooms button.on,
-:root[data-theme="dark"] .seg button.on,
-:root[data-theme="dark"] .pkgrid button.pk.on, :root[data-theme="dark"] .pkgrid button.pk.rs, :root[data-theme="dark"] .pkgrid button.pk.re,
-:root[data-theme="dark"] .wdays .wd.on,
-:root[data-theme="dark"] .fpill.on { color: var(--on-accent); }
+/* Dark looks: accent-coloured controls use dark text on the light accent */
+:root:is([data-theme="dark"], [data-theme="newyear"], [data-theme="halloween"]) button.primary,
+:root:is([data-theme="dark"], [data-theme="newyear"], [data-theme="halloween"]) .month button.day.sel,
+:root:is([data-theme="dark"], [data-theme="newyear"], [data-theme="halloween"]) .rooms button.on,
+:root:is([data-theme="dark"], [data-theme="newyear"], [data-theme="halloween"]) .seg button.on,
+:root:is([data-theme="dark"], [data-theme="newyear"], [data-theme="halloween"]) .pkgrid button.pk.on,
+:root:is([data-theme="dark"], [data-theme="newyear"], [data-theme="halloween"]) .pkgrid button.pk.rs,
+:root:is([data-theme="dark"], [data-theme="newyear"], [data-theme="halloween"]) .pkgrid button.pk.re,
+:root:is([data-theme="dark"], [data-theme="newyear"], [data-theme="halloween"]) .wdays .wd.on,
+:root:is([data-theme="dark"], [data-theme="newyear"], [data-theme="halloween"]) .fpill.on { color: var(--on-accent); }
 
-/* Holiday: red header title and gold underline, green stays for buttons */
-:root[data-theme="holiday"] .top { border-bottom: 3px solid transparent; border-image: repeating-linear-gradient(90deg, #b3261e 0 14px, #d4a017 14px 20px, #1d6b33 20px 34px, #d4a017 34px 40px) 3; position: relative; }
-:root[data-theme="holiday"] .top h1 { color: #b3261e; }
-:root[data-theme="holiday"] .tabs { border-top: 2px solid #d4a017; }
-:root[data-theme="holiday"] .tabs button.on { color: #b3261e; }
-/* subtle snowflakes in the header, drawn with text, behind the title; never blocks taps */
-:root[data-theme="holiday"] .top::before {
-  content: "\2744   \2745   \2746   \2744   \2745";
-  position: absolute; right: 4.2rem; top: calc(env(safe-area-inset-top) + .55rem);
-  font-size: .8rem; letter-spacing: .05em; color: #b3261e; opacity: .28; pointer-events: none; white-space: nowrap;
+/* Holiday looks: coloured header title, striped line under the top bar, coloured selected tab, static decoration */
+:root[data-theme] .top { position: relative; }
+:root:is([data-theme="christmas"], [data-theme="holiday"], [data-theme="newyear"], [data-theme="valentine"], [data-theme="patrick"], [data-theme="easter"], [data-theme="july4"], [data-theme="halloween"], [data-theme="thanksgiving"]) .top {
+  border-bottom: 3px solid transparent; border-image: var(--stripe) 3;
 }
-:root[data-theme="holiday"] .fpill.on, :root[data-theme="holiday"] .card { border-color: #d4a01755; }
+:root:is([data-theme="christmas"], [data-theme="holiday"], [data-theme="newyear"], [data-theme="valentine"], [data-theme="patrick"], [data-theme="easter"], [data-theme="july4"], [data-theme="halloween"], [data-theme="thanksgiving"]) .top h1 { color: var(--head); }
+:root:is([data-theme="christmas"], [data-theme="holiday"], [data-theme="newyear"], [data-theme="valentine"], [data-theme="patrick"], [data-theme="easter"], [data-theme="july4"], [data-theme="halloween"], [data-theme="thanksgiving"]) .tabs button.on { color: var(--tab-on); }
+:root:is([data-theme="christmas"], [data-theme="holiday"], [data-theme="newyear"], [data-theme="valentine"], [data-theme="patrick"], [data-theme="easter"], [data-theme="july4"], [data-theme="halloween"], [data-theme="thanksgiving"]) .top::before {
+  content: var(--deco);
+  position: absolute; right: 4.2rem; top: calc(env(safe-area-inset-top) + .55rem);
+  font-size: .8rem; letter-spacing: .05em; color: var(--deco-color); opacity: var(--deco-opacity); pointer-events: none; white-space: nowrap;
+}
 
-/* ---------- the picker (Me > Look) ---------- */
-.themeswatches { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .4rem; }
-.themeswatch { flex: 1 1 6rem; min-height: 5.6rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem;
+/* ---------- 0.11.0: text boxes lightly tinted to match the look ---------- */
+input[type=text], input[type=search], input[type=email], input[type=tel], input[type=url], input[type=password], input[type=number],
+input[type=date], input[type=time], textarea, select {
+  background-color: var(--input-bg); border-color: var(--input-border);
+}
+input::placeholder, textarea::placeholder { color: var(--placeholder); opacity: 1; }
+input:focus, textarea:focus, select:focus { outline: 2px solid var(--input-focus); outline-offset: 1px; border-color: var(--input-focus); }
+
+/* ---------- the picker (Me > Look): scrollable grid of big labelled swatches ---------- */
+.themeswatches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin-top: .4rem;
+  max-height: 22rem; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: .15rem; }
+.themeswatch { min-height: 5.6rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem;
   padding: .5rem .3rem; border: 2px solid var(--line); border-radius: .8rem; background: var(--bg); color: var(--fg); position: relative; }
 .themeswatch.on { border-color: var(--green); box-shadow: 0 0 0 1px var(--green) inset; }
 .themechips { display: flex; width: 3.6rem; height: 1.6rem; border-radius: .8rem; overflow: hidden; border: 1px solid #8886; }
 .themechips span { flex: 1; }
-.themename { font-weight: 600; }
-.themehint { font-size: .72rem; color: var(--muted); }
+.themename { font-weight: 600; text-align: center; font-size: .92rem; }
+.themehint { font-size: .72rem; color: var(--muted); text-align: center; }
 .themetick { position: absolute; top: .2rem; right: .45rem; font-weight: 700; color: var(--green); }
+.themeautonote:empty { display: none; }
 
-/* No heavy animation in any look; if anything is ever animated, stop it for people who ask for less motion. */
-@media (prefers-reduced-motion: reduce) { .themepick *, :root[data-theme="holiday"] .top::before { animation: none !important; transition: none !important; } }
-/* Neighbouring-month days are faded in Classic (opacity .5). In Dark and Holiday they stay readable instead. */
-:root[data-theme="dark"] .month button.day.other,
-:root[data-theme="holiday"] .month button.day.other,
-:root[data-theme="dark"] .pkgrid button.pk.other,
-:root[data-theme="holiday"] .pkgrid button.pk.other { opacity: 1; }
+/* No animation in any look; if anything is ever animated, stop it for people who ask for less motion. */
+@media (prefers-reduced-motion: reduce) { .themepick *, :root[data-theme] .top::before { animation: none !important; transition: none !important; } }
+/* Neighbouring-month days are faded in Classic (opacity .5). In the other looks they stay readable instead. */
+:root[data-theme]:not([data-theme="classic"]) .month button.day.other,
+:root[data-theme]:not([data-theme="classic"]) .pkgrid button.pk.other { opacity: 1; }

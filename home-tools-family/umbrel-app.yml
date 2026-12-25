@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.10.0"
+version: "0.11.0"
 tagline: Private family chat, calendar with to-dos, notes and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,13 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.11.0: the chat message box grows as you type so every line shows (up to about 5 lines), and long note titles,
+  event and to-do names and grocery items wrap instead of being cut off. Tapping outside the box you are typing in
+  puts the keyboard away, and the screen goes back to full size when the keyboard closes or you come back to the app.
+  Look (under Me) now has Automatic, Classic, Dark, Christmas (the old Holiday look), New Year's, Valentine's Day,
+  St. Patrick's Day, Easter, Fourth of July, Halloween and Thanksgiving. Text boxes get a light tint of the chosen look.
+  Nothing in your data changes with this update.
+
   0.10.0: in Notes, the checklist "+" button now adds a new checklist line right away, ready to type (before, it did
   nothing unless something was already typed in the box next to it). You can also paste one or several photos into the
   Write part of a note; they are added like photos added with "+ Add photo". Pasting text works as before.

@@ -7,11 +7,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Family">
 <meta name="theme-color" content="#1f7a35">
-<meta name="family-version" content="0.10.0">
+<meta name="family-version" content="0.11.0">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <script src="/themes.js"></script>
-<link rel="stylesheet" href="/app-0.10.0.css">
+<link rel="stylesheet" href="/app-0.11.0.css">
 <link rel="stylesheet" href="/themes.css">
 <title>Family</title>
 </head>
@@ -58,7 +58,7 @@
   <section id="v-grocery" class="view hidden">
     <div class="wrap">
       <form class="add" id="addform">
-        <input type="text" id="additem" placeholder="Add milk, eggs, bread…" autocomplete="off" enterkeyhint="done">
+        <textarea id="additem" class="wrapfield" rows="1" maxlength="200" placeholder="Add milk, eggs, bread…" autocomplete="off" enterkeyhint="done"></textarea>
         <button class="primary" type="submit">Add</button>
       </form>
       <div id="glist"></div>
@@ -75,6 +75,6 @@
 </div>
 <div class="sheet hidden" id="sheet"><div class="panel" id="panel"></div></div>
 <script src="/boot.js"></script>
-<script src="/app-0.10.0.js"></script>
+<script src="/app-0.11.0.js"></script>
 </body>
 </html>

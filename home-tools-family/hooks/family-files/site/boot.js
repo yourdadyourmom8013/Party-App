@@ -1,4 +1,4 @@
-/* Family boot guard (0.10.0). Loaded before the app. Plain JavaScript, no outside code.
+/* Family boot guard (0.11.0). Loaded before the app. Plain JavaScript, no outside code.
    1) If something goes wrong (a script error, or the app never starts) it shows a bar with a Reload button, so the
       screen is never just blank.
    2) If the page on the phone is from a different version than the app code (an old copy kept by the phone), it
@@ -6,7 +6,7 @@
    Reload = forget the saved copies of the app's own files (never your family data) and load fresh. */
 (function () {
   'use strict';
-  var WANT = '0.10.0';
+  var WANT = '0.11.0';
   var meta = document.querySelector('meta[name=family-version]');
   var pageVersion = meta ? meta.getAttribute('content') : null;
   var LS = window.localStorage;

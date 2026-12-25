@@ -1,12 +1,12 @@
-/* Family app service worker (0.10.0): keeps the app's own files on the phone so it opens without a connection.
+/* Family app service worker (0.11.0): keeps the app's own files on the phone so it opens without a connection.
    It never stores family data (chat, groceries, calendar, pictures); the page keeps a small copy itself and clears
    it on sign-out. API calls always go to the network.
    Updates: the app's own files (pages and scripts) are fetched from the Umbrel FIRST every time; the saved copy is
    only the fallback when the Umbrel can't be reached. A new version of this file replaces the old one at once
    (skipWaiting + claim), and the old saved copies are deleted. */
-var VERSION = '0.10.0';
+var VERSION = '0.11.0';
 var CACHE = 'family-shell-' + VERSION;
-var SHELL = ['/', '/boot.js', '/themes.js', '/themes.css', '/app-0.10.0.js', '/app-0.10.0.css', '/app-0.9.0.js', '/app-0.9.0.css', '/app-0.8.0.js', '/app-0.8.0.css', '/app-0.7.0.js', '/app-0.7.0.css', '/app-0.6.0.js', '/app-0.6.0.css', '/app-0.5.0.js', '/app-0.5.0.css', '/app-0.4.0.js', '/app-0.4.0.css', '/app-0.3.2.js', '/app-0.3.2.css', '/app.js', '/app.css', '/login.html', '/login.js', '/trouble.html',
+var SHELL = ['/', '/boot.js', '/app-0.11.0.js', '/app-0.11.0.css', '/themes.js', '/themes.css', '/app-0.10.0.js', '/app-0.10.0.css', '/app-0.9.0.js', '/app-0.9.0.css', '/app-0.8.0.js', '/app-0.8.0.css', '/app-0.7.0.js', '/app-0.7.0.css', '/app-0.6.0.js', '/app-0.6.0.css', '/app-0.5.0.js', '/app-0.5.0.css', '/app-0.4.0.js', '/app-0.4.0.css', '/app-0.3.2.js', '/app-0.3.2.css', '/app.js', '/app.css', '/login.html', '/login.js', '/trouble.html',
   '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 var NETWORK_WAIT_MS = 5000;  // on a weak connection, give up on the Umbrel after 5 s and use the saved copy
 
