@@ -7,11 +7,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Family">
 <meta name="theme-color" content="#1f7a35">
-<meta name="family-version" content="0.11.0">
+<meta name="family-version" content="0.12.0">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <script src="/themes.js"></script>
-<link rel="stylesheet" href="/app-0.11.0.css">
+<link rel="stylesheet" href="/app-0.12.0.css">
 <link rel="stylesheet" href="/themes.css">
 <title>Family</title>
 </head>
@@ -51,6 +51,10 @@
         <input type="search" id="notesearch" placeholder="Search notes…" autocomplete="off" aria-label="Search notes">
         <button class="primary" id="addnote">+ Note</button>
       </div>
+      <div class="row noteshorts" id="noteshorts">
+        <button type="button" id="giftnote">New gift ideas note</button>
+        <button type="button" id="housenote">House info</button>
+      </div>
       <div class="folders" id="nfolders"></div>
       <div id="nlist"><p class="small">Loading notes&hellip;</p></div>
     </div>
@@ -63,6 +67,15 @@
       </form>
       <div id="glist"></div>
       <div id="gdone"></div>
+      <section class="staples" id="staples">
+        <h2>Staples</h2>
+        <p class="small">Household must-haves. When you open the backup, tap the button to put it on the grocery list.</p>
+        <div id="staplelist"></div>
+        <form class="add" id="stapleform">
+          <input type="text" id="stapleitem" maxlength="80" placeholder="Add a staple…" autocomplete="off">
+          <button type="submit">Add staple</button>
+        </form>
+      </section>
     </div>
   </section>
   <nav class="tabs">
@@ -75,6 +88,6 @@
 </div>
 <div class="sheet hidden" id="sheet"><div class="panel" id="panel"></div></div>
 <script src="/boot.js"></script>
-<script src="/app-0.11.0.js"></script>
+<script src="/app-0.12.0.js"></script>
 </body>
 </html>

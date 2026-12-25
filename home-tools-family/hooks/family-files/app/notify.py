@@ -343,8 +343,8 @@ def claim(conn, kind, item_id, fire_key):
 
 
 # ---------------------------------------------------------------- event alerts (before an event starts)
-ALERT_MIN = {"at": 0, "15m": 15, "1h": 60, "1d": 1440}
-ALERTS = ("none", "at", "15m", "1h", "1d")
+ALERT_MIN = {"at": 0, "15m": 15, "1h": 60, "1d": 1440, "1w": 7 * 1440}
+ALERTS = ("none", "at", "15m", "1h", "1d", "1w", "1mo")
 ALERT_DEFAULT = "1h"
 LATE_OK_S = c.env_int("ALERT_LATE_OK_S", 2 * 3600)  # the Umbrel was off at alert time: still send if less late than this
 ALLDAY_ALERT = "08:00"
@@ -358,11 +358,24 @@ def alert_fire(day, start, alert):
     if alert == "none":
         return None
     if start:
+        if alert == "1mo":
+            return c.et_ts(_minus_month(datetime.date.fromisoformat(day)).isoformat(), start)
         return c.et_ts(day, start) - ALERT_MIN[alert] * 60
     d = datetime.date.fromisoformat(day)
     if alert == "1d":
         d -= datetime.timedelta(days=1)
+    elif alert == "1w":
+        d -= datetime.timedelta(days=7)
+    elif alert == "1mo":
+        d = _minus_month(d)
     return c.et_ts(d.isoformat(), ALLDAY_ALERT)
+
+
+def _minus_month(d):
+    """Same day one calendar month earlier. If that month is shorter, use its last day (Mar 31 -> Feb 28)."""
+    import calendar
+    y, m = (d.year - 1, 12) if d.month == 1 else (d.year, d.month - 1)
+    return datetime.date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
 
 
 def alert_list(alert, more):
@@ -376,7 +389,7 @@ def alert_list(alert, more):
         except ValueError:
             extra = []
         for a in extra if isinstance(extra, list) else []:
-            if a in ALERT_MIN and a not in out and len(out) < MAX_ALERTS:
+            if a in ALERTS and a != "none" and a not in out and len(out) < MAX_ALERTS:
                 out.append(a)
     return out or ["none"]
 
@@ -390,7 +403,8 @@ def event_alerts(conn, lock):
     the same moment, or one was already sent for that moment, only one notification is sent (claimed by the moment)."""
     now = c.now()
     today = c.eastern(now).date()
-    lo, hi = (today - datetime.timedelta(days=1)).isoformat(), (today + datetime.timedelta(days=2)).isoformat()
+    # 0.12.0: look up to 32 days ahead so "1 week before" and "1 month before" can fire in time.
+    lo, hi = (today - datetime.timedelta(days=1)).isoformat(), (today + datetime.timedelta(days=32)).isoformat()
     out = []
     with lock:
         rows = conn.execute("SELECT id, title, day, end_day, start_time, alert, visible_to, updated, alerts_more FROM events "

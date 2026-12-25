@@ -923,6 +923,89 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+
+    # ---------------------------------------------------------------- 0.12.0 staples (family-shared must-haves)
+    STAPLE_STARTERS = ("Toilet paper", "Paper towels", "Dish pods", "Laundry detergent", "Trash bags", "Coffee")
+
+    def staples_ensure(self, conn):
+        """New table only. Older Family versions ignore it, so rolling back keeps working."""
+        conn.execute("CREATE TABLE IF NOT EXISTS staples (id TEXT PRIMARY KEY, text TEXT NOT NULL, created_by TEXT NOT NULL, created REAL NOT NULL)")
+        seeded = conn.execute("SELECT v FROM meta WHERE k = 'staples_seeded'").fetchone()
+        if not seeded:
+            now = c.now()
+            for i, text in enumerate(self.STAPLE_STARTERS):
+                conn.execute("INSERT INTO staples (id, text, created_by, created) VALUES (?, ?, ?, ?)",
+                             ("st-start-" + str(i), text, "system", now + i * 0.001))
+            conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('staples_seeded', '1')")
+            conn.commit()
+
+    def staples_list(self, conn):
+        rows = conn.execute("SELECT id, text FROM staples ORDER BY created, text").fetchall()
+        return [{"id": r[0], "text": r[1]} for r in rows]
+
+    def staples_get(self):
+        _, _, refresh = self.session()
+        conn = self.conn()
+        with DB_LOCK:
+            self.staples_ensure(conn)
+            items = self.staples_list(conn)
+        return self.send(200, {"items": items}, refresh)
+
+    def staples_add(self):
+        user, _, _ = self.session()
+        data = self.read_json(2048)
+        text = re.sub(r"\s+", " ", str(data.get("text") or "")).strip()[:80]
+        if not text:
+            raise HttpError(400, "empty-item")
+        conn = self.conn()
+        with DB_LOCK:
+            self.staples_ensure(conn)
+            dup = conn.execute("SELECT id FROM staples WHERE lower(text) = lower(?)", (text,)).fetchone()
+            if dup:
+                return self.send(200, {"ok": True, "id": dup[0], "items": self.staples_list(conn)})
+            sid = "st-" + uuid.uuid4().hex
+            conn.execute("INSERT INTO staples (id, text, created_by, created) VALUES (?, ?, ?, ?)", (sid, text, user["id"], c.now()))
+            conn.commit()
+            items = self.staples_list(conn)
+        bump()
+        return self.send(200, {"ok": True, "id": sid, "items": items})
+
+    def staples_delete(self):
+        self.session()
+        data = self.read_json(1024)
+        sid = str(data.get("id") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            self.staples_ensure(conn)
+            conn.execute("DELETE FROM staples WHERE id = ?", (sid,))
+            conn.commit()
+            items = self.staples_list(conn)
+        bump()
+        return self.send(200, {"ok": True, "items": items})
+
+    def staples_restock(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        sid = str(data.get("id") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            self.staples_ensure(conn)
+            row = conn.execute("SELECT text FROM staples WHERE id = ?", (sid,)).fetchone()
+            if not row:
+                raise HttpError(404, "not-found")
+            text = row[0]
+            dup = conn.execute("SELECT id FROM grocery WHERE lower(text) = lower(?) AND checked = 0 AND archived_at IS NULL", (text,)).fetchone()
+            already = bool(dup)
+            if not dup:
+                gid = "g-" + uuid.uuid4().hex
+                now = c.now()
+                conn.execute("INSERT INTO grocery (id, text, added_by, created, updated) VALUES (?, ?, ?, ?, ?)",
+                             (gid, text, user["id"], now, now))
+                conn.commit()
+        if not already:
+            bump()
+        return self.send(200, {"ok": True, "already": already, "text": text})
+
     # ---------------------------------------------------------------- grocery
     def grocery_items(self, conn):
         rows = conn.execute("SELECT g.id, g.text, g.checked, ua.name, uc.name, g.created, g.checked_at FROM grocery g "
@@ -2914,6 +2997,10 @@ ROUTES = {
     ("POST", "/api/chat"): Handler.chat_post,
     ("POST", "/api/images"): Handler.image_post,
     ("GET", "/api/grocery"): Handler.grocery_get,
+    ("GET", "/api/staples"): Handler.staples_get,
+    ("POST", "/api/staples"): Handler.staples_add,
+    ("POST", "/api/staples/delete"): Handler.staples_delete,
+    ("POST", "/api/staples/restock"): Handler.staples_restock,
     ("POST", "/api/grocery"): Handler.grocery_add,
     ("POST", "/api/grocery/check"): Handler.grocery_check,
     ("POST", "/api/grocery/clear-checked"): Handler.grocery_clear,

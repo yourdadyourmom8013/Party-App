@@ -235,3 +235,19 @@ textarea.wrapfield { resize: none; overflow: hidden; line-height: 1.35; min-heig
 /* 0.11.0: while the keyboard is open the app fits the visible area, so the compose bar sits right above the keyboard */
 html.kb-sized .app { position: fixed; left: 0; right: 0; top: var(--app-top, 0px); height: var(--app-h, 100%); }
 html.kb-sized .sheet, html.kb-sized .ask { top: var(--app-top, 0px); height: var(--app-h, 100%); bottom: auto; }
+
+
+/* 0.12.0 staples and note shortcuts */
+.staples { margin-top: 1.4rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+.staples h2 { font-size: 1.25rem; margin: .2rem 0; }
+.staplerow { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: .45rem; padding: .45rem 0; border-bottom: 1px solid var(--line); }
+.staplerow .staplex { order: 3; }
+.staplerow .staplebtn { order: 2; }
+.staplerow .staplename { order: 1; }
+.staplename { flex: 1 1 8rem; font-size: 1.05rem; }
+.staplebtn { min-height: 2.75rem; padding: .45rem .8rem; }
+.staplex { min-width: 2.75rem; min-height: 2.75rem; }
+.staplemsg { grid-column: 1 / -1; color: var(--green); font-weight: 600; }
+.noteshorts { gap: .5rem; margin: .4rem 0 .2rem; }
+.noteshorts button { flex: 1; min-height: 2.75rem; }
+#stapleitem { flex: 1; min-width: 0; }
