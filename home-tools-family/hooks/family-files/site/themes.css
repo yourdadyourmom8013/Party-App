@@ -1,0 +1,84 @@
+/* Look / theme definitions (Family 0.10.0). Self-contained module, paired with themes.js. Reusable in other apps.
+   Load AFTER the app's own stylesheet. Each look is selected by <html data-theme="...">.
+   Variables used by Family: --bg --fg --muted --line --bubble --mine --card --green (accent).
+   Extra variables for looks: --on-accent (text on accent-coloured buttons), --accent-soft (light accent tint),
+   --danger (overdue / delete red), --banner-bg/--banner-fg, --bad-bg/--bad-fg.
+   Contrast: every text/background pair in Dark and Holiday is at least 4.5:1 (WCAG AA). Classic is unchanged. */
+
+/* ---------- Classic: the current look (follows the phone's own light/dark setting, as before) ---------- */
+:root, :root[data-theme="classic"] {
+  color-scheme: light dark;
+  --green: #1f7a35; --bg: #fff; --fg: #111; --muted: #6b6b6b; --line: #8884; --bubble: #eef1ee; --mine: #1f7a35; --card: #f6f7f6;
+  --on-accent: #fff; --accent-soft: #1f7a3522; --accent-soft2: #1f7a3533; --danger: #b3261e;
+  --banner-bg: #fff1c2; --banner-fg: #5a4300; --bad-bg: #ffd9d6; --bad-fg: #7a0d05;
+}
+@media (prefers-color-scheme: dark) {
+  :root, :root[data-theme="classic"] { --bg: #111; --fg: #eee; --muted: #a0a0a0; --bubble: #262a27; --card: #1b1e1c; }
+}
+
+/* ---------- Dark ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --green: #6fcf8a; --bg: #121212; --fg: #eeeeee; --muted: #b3b3b3; --line: #8886; --bubble: #262a27; --mine: #1f6b34; --card: #1c1f1d;
+  --on-accent: #0b1f10; --accent-soft: #6fcf8a2e; --accent-soft2: #6fcf8a40; --danger: #ff8a80;
+  --banner-bg: #3d3416; --banner-fg: #ffe7a3; --bad-bg: #4a1a16; --bad-fg: #ffd2cd;
+}
+
+/* ---------- Holiday: warm paper background, red / green / gold accents ---------- */
+:root[data-theme="holiday"] {
+  color-scheme: light;
+  --green: #1d6b33; --bg: #fffdf7; --fg: #1c1c1c; --muted: #5f5a52; --line: #b3261e40; --bubble: #f3ece0; --mine: #1d6b33; --card: #fbf3e4;
+  --on-accent: #fff; --accent-soft: #1d6b3322; --accent-soft2: #1d6b3333; --danger: #a3201a;
+  --banner-bg: #fff1c2; --banner-fg: #5a4300; --bad-bg: #ffd9d6; --bad-fg: #7a0d05;
+  --holiday-red: #b3261e; --holiday-gold: #d4a017;
+}
+
+/* Hard-coded colours in the app stylesheet, mapped to the variables above (Classic keeps exactly the same colours). */
+.banner { background: var(--banner-bg); color: var(--banner-fg); }
+.banner.bad { background: var(--bad-bg); color: var(--bad-fg); }
+.item.overdue .due { color: var(--danger); }
+button.danger { background: var(--danger); color: #fff; }
+:root[data-theme="dark"] button.danger { color: #1a0503; }
+.pkgrid button.pk.rng { background: var(--accent-soft2); }
+.note-rxbar button.on { background: var(--accent-soft); }
+
+/* Dark: accent-coloured controls use dark text on the light-green accent */
+:root[data-theme="dark"] button.primary,
+:root[data-theme="dark"] .month button.day.sel,
+:root[data-theme="dark"] .rooms button.on,
+:root[data-theme="dark"] .seg button.on,
+:root[data-theme="dark"] .pkgrid button.pk.on, :root[data-theme="dark"] .pkgrid button.pk.rs, :root[data-theme="dark"] .pkgrid button.pk.re,
+:root[data-theme="dark"] .wdays .wd.on,
+:root[data-theme="dark"] .fpill.on { color: var(--on-accent); }
+
+/* Holiday: red header title and gold underline, green stays for buttons */
+:root[data-theme="holiday"] .top { border-bottom: 3px solid transparent; border-image: repeating-linear-gradient(90deg, #b3261e 0 14px, #d4a017 14px 20px, #1d6b33 20px 34px, #d4a017 34px 40px) 3; position: relative; }
+:root[data-theme="holiday"] .top h1 { color: #b3261e; }
+:root[data-theme="holiday"] .tabs { border-top: 2px solid #d4a017; }
+:root[data-theme="holiday"] .tabs button.on { color: #b3261e; }
+/* subtle snowflakes in the header, drawn with text, behind the title; never blocks taps */
+:root[data-theme="holiday"] .top::before {
+  content: "\2744   \2745   \2746   \2744   \2745";
+  position: absolute; right: 4.2rem; top: calc(env(safe-area-inset-top) + .55rem);
+  font-size: .8rem; letter-spacing: .05em; color: #b3261e; opacity: .28; pointer-events: none; white-space: nowrap;
+}
+:root[data-theme="holiday"] .fpill.on, :root[data-theme="holiday"] .card { border-color: #d4a01755; }
+
+/* ---------- the picker (Me > Look) ---------- */
+.themeswatches { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .4rem; }
+.themeswatch { flex: 1 1 6rem; min-height: 5.6rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem;
+  padding: .5rem .3rem; border: 2px solid var(--line); border-radius: .8rem; background: var(--bg); color: var(--fg); position: relative; }
+.themeswatch.on { border-color: var(--green); box-shadow: 0 0 0 1px var(--green) inset; }
+.themechips { display: flex; width: 3.6rem; height: 1.6rem; border-radius: .8rem; overflow: hidden; border: 1px solid #8886; }
+.themechips span { flex: 1; }
+.themename { font-weight: 600; }
+.themehint { font-size: .72rem; color: var(--muted); }
+.themetick { position: absolute; top: .2rem; right: .45rem; font-weight: 700; color: var(--green); }
+
+/* No heavy animation in any look; if anything is ever animated, stop it for people who ask for less motion. */
+@media (prefers-reduced-motion: reduce) { .themepick *, :root[data-theme="holiday"] .top::before { animation: none !important; transition: none !important; } }
+/* Neighbouring-month days are faded in Classic (opacity .5). In Dark and Holiday they stay readable instead. */
+:root[data-theme="dark"] .month button.day.other,
+:root[data-theme="holiday"] .month button.day.other,
+:root[data-theme="dark"] .pkgrid button.pk.other,
+:root[data-theme="holiday"] .pkgrid button.pk.other { opacity: 1; }

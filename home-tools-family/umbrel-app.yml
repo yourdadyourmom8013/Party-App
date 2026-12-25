@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.9.0"
+version: "0.10.0"
 tagline: Private family chat, calendar with to-dos, notes and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,13 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.10.0: in Notes, the checklist "+" button now adds a new checklist line right away, ready to type (before, it did
+  nothing unless something was already typed in the box next to it). You can also paste one or several photos into the
+  Write part of a note; they are added like photos added with "+ Add photo". Pasting text works as before.
+  New: a Look choice under Me, with big swatches for Classic (the usual look), Dark, and Holiday (red, green and gold
+  with faint snowflakes in the top bar). Each phone keeps its own choice.
+  Nothing in your data changes with this update.
+
   0.9.0: Reminders moved into the Calendar as check-off to-dos (with dates, multi-day ranges, several dates,
   repeats, due notifications, "remind again", "Who can see it" and reactions), and every existing reminder is
   copied over automatically on first start while keeping the original reminders table untouched. The bottom

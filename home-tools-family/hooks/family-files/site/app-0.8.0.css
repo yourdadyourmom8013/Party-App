@@ -219,3 +219,7 @@ input[type=date], input[type=time], input[type=text], textarea, select { font-si
 .note-rxbar { display: flex; gap: .35rem; flex-wrap: wrap; margin: .5rem 0; }
 .note-rxbar button { min-width: 2.75rem; min-height: 2.75rem; padding: .2rem .5rem; border-radius: 1.2rem; border: 1px solid var(--line); background: var(--bg); font-size: 1.1rem; }
 .note-rxbar button.on { border-color: var(--green); background: #1f7a3522; }
+
+/* 0.10.0: Notes checklist "+" is a big, easy-to-tap button */
+.note-chk-add { margin-top: .5rem; }
+.note-chk-add button { flex: 1; min-height: 2.75rem; padding: .4rem .8rem; font-size: 1rem; }
