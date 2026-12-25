@@ -251,3 +251,24 @@ html.kb-sized .sheet, html.kb-sized .ask { top: var(--app-top, 0px); height: var
 .noteshorts { gap: .5rem; margin: .4rem 0 .2rem; }
 .noteshorts button { flex: 1; min-height: 2.75rem; }
 #stapleitem { flex: 1; min-width: 0; }
+
+
+/* 0.13.0 small info buttons */
+.infotip { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; margin: 0 0 0 .1rem; border: 0; border-radius: 50%; background: transparent; color: var(--green); vertical-align: middle; flex: none; }
+.infotip span { display: inline-flex; align-items: center; justify-content: center; width: 1.35rem; height: 1.35rem; border-radius: 50%; border: 2px solid currentColor; font-size: .95rem; font-weight: 700; line-height: 1; }
+.infotip:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+html.help-off .infotip { display: none; }
+.infodlg { position: fixed; inset: 0; z-index: 80; display: flex; align-items: flex-end; justify-content: center; }
+.infodlg.hidden { display: none; }
+.infoback { position: absolute; inset: 0; background: rgba(0,0,0,.45); }
+.infopanel { position: relative; width: 100%; max-width: 32rem; max-height: 85%; overflow-y: auto; background: var(--bg); color: var(--fg); border-radius: 1rem 1rem 0 0; padding: 1.1rem 1.1rem calc(env(safe-area-inset-bottom) + 1.2rem); box-shadow: 0 -4px 24px rgba(0,0,0,.2); }
+.infopanel h2 { margin: .2rem 2.6rem .4rem 0; font-size: 1.45rem; }
+.infopanel h3 { margin: .9rem 0 .25rem; font-size: 1.1rem; color: var(--green); }
+.infopanel p, .infopanel li { font-size: 1.05rem; line-height: 1.45; }
+.infopanel ol { margin: .2rem 0 .2rem 1.3rem; padding: 0; }
+.infoclose { position: absolute; top: .45rem; right: .45rem; width: 44px; height: 44px; border: 0; border-radius: 50%; background: var(--card); color: var(--fg); font-size: 1.6rem; line-height: 1; }
+.helptoggle .check { min-height: 44px; }
+.card h2, .cardhead h2, .staples h2, .themepick h2 { display: inline; }
+
+.composerhelps { display: flex; gap: .4rem; align-items: center; padding: 0 .4rem; }
+.composerhelp { display: inline-flex; align-items: center; color: var(--muted); font-size: .85rem; }

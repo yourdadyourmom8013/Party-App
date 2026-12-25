@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.12.0"
+version: "0.13.0"
 tagline: Private family chat, calendar with to-dos, notes and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,9 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.13.0: small i buttons next to features explain what each one does and how to use it.
+  Turn them on or off under Me. They start on. Nothing in your data changes.
+
   0.12.0: Groceries gets a Staples list. Tap "Opened the backup" to put a staple on the grocery list.
   Notes gets shortcuts for a private Gift ideas note and a shared House info note. Calendar alerts add
   1 week before and 1 month before. Nothing in your data is removed.
