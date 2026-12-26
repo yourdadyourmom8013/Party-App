@@ -1,8 +1,8 @@
 /* Generated. Caches the app pages only — not YouTube, not Rumble, not relays, not messages.
    Also shows notifications. A push only says "message", "video" or "call" and who it is from;
    the name comes from this phone, and message text is never in a notification. */
-const CACHE = "eyes-shell-2.6.0-55af5ad97128";
-const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-Dbi_PSOX.css","./assets/index-szxoRlwu.js","./assets/vision_bundle-BNDHIB94.js"];
+const CACHE = "eyes-shell-2.8.2-971c12babf20";
+const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-oTa-AgfE.css","./assets/index-BP2zb-Iw.js","./assets/vision_bundle-BNDHIB94.js"];
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -113,13 +113,32 @@ self.addEventListener('push', (event) => {
   })());
 });
 
+// 2.8.2: remember that a notification was tapped, so the app opens the chat at the newest
+// message even if it could not receive the message while it was asleep.
+async function rememberNotificationOpen() {
+  try {
+    const cache = await caches.open('eyes-open-chat');
+    await cache.put(new URL('./__notification-open', self.registration.scope), new Response(String(Date.now())));
+  } catch { /* ignore */ }
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const type = (event.notification.data && event.notification.data.type) || 'message';
   event.waitUntil((async () => {
-    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const client of windows) {
-      if ('focus' in client) return client.focus();
+    await rememberNotificationOpen();
+    let windows = [];
+    try { windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true }); } catch { windows = []; }
+    // Prefer a window that is already showing, then any open window of this app.
+    const client = windows.find((c) => c.visibilityState === 'visible') || windows.find((c) => 'focus' in c);
+    if (client) {
+      try { client.postMessage({ type: 'notification-open', t: type }); } catch { /* ignore */ }
+      // Focus the existing app window. Never open a second copy: on iPhone a new window can be
+      // Safari instead of the Home Screen app, which has its own separate saved chat.
+      try { if ('focus' in client) await client.focus(); } catch { /* ignore */ }
+      return;
     }
-    return self.clients.openWindow(self.registration.scope);
+    const target = new URL(type === 'call' ? './' : './?open=chat', self.registration.scope);
+    try { return await self.clients.openWindow(target.href); } catch { return undefined; }
   })());
 });

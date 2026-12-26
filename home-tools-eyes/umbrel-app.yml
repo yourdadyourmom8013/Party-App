@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.6.0"
+version: "2.8.2"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,20 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 2.8.2 (Chat fixes):
+  - Fixed: opening Boy Band from a notification could show the chat about 3 messages up from the newest one. The chat now goes to the newest message when you come back, including after pictures finish loading or missed messages arrive, unless you had scrolled up to read older messages.
+  - Fixed: pictures in the chat could blink when the chat updated. Pictures now stay in place.
+  - Fixed: messages sent within the same second could show up out of order.
+  - Coming back to the app, or tapping a notification, now reconnects the chat and loads any missed messages, so you should not need to swipe the app away. A small "Reconnecting..." note shows while it catches up. If it cannot connect, tap "Not connected. Tap to retry.", or pull down at the top of the chat to try again.
+  - New "Newest messages" button when you have scrolled up.
+  - Includes everything from 2.8.0.
+
+  Version 2.8.0 (Audience upgrade):
+  - Guided one-time face scan (Settings > Audience & Face Scan): looks straight, turns left and right, smiles, cheers, and yells. Runs on your phone with Google MediaPipe (no cloud) and saves privately in your Boy Band account on your Umbrel. Turn it on/off, Rescan, or Remove my face anytime.
+  - 3 face styles per person: A. FaceTime box (fixed size, natural color with no green tint, neat placement); B. Real me in the crowd (your saved face seated in the crowd, moving with your camera or cycling expressions when camera is off); C. Cartoon me (funny comic caricature made on your phone from your face scan that keeps your likeness).
+  - Separate sports & concert crowds: Live TV sports automatically gets a Sports stadium scene with loud cheering and yelling; concerts keep the concert crowd. Override manually anytime.
+  - Fixed the Live Sports layout bug: the game now gets most of the screen (~65%) instead of being squeezed into a strip at the top.
+
   Version 2.6.0:
   - Chat: an unsent message stays in the message box when you switch to another screen in the app, until you send it. The big Send button is unchanged.
   - Chat: you can add or paste several photos or GIFs before tapping Send. They wait above the message box, each can be removed, and Send sends them together. Up to 10 at a time.

@@ -1,7 +1,7 @@
 // server/push-server.mjs
 import { createServer } from "node:http";
-import { chmodSync as chmodSync3, existsSync as existsSync6, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync6, renameSync as renameSync6, writeFileSync as writeFileSync7 } from "node:fs";
-import { join as join7 } from "node:path";
+import { chmodSync as chmodSync3, existsSync as existsSync7, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync6, readFileSync as readFileSync7, renameSync as renameSync7, writeFileSync as writeFileSync8 } from "node:fs";
+import { join as join8 } from "node:path";
 
 // server/webpush.mjs
 import {
@@ -938,9 +938,204 @@ function createFileStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {})
   };
 }
 
-// server/songfacts-core.mjs
-import { chmodSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync4, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
+// server/facescan-core.mjs
+import { randomBytes as randomBytes5 } from "node:crypto";
+import { existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync4, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join4 } from "node:path";
+var SHOT_KEYS = ["front", "left", "right", "smile", "cheer", "yell"];
+var FACE_STYLES = ["facetime", "real", "cartoon"];
+var MAX_SCAN_BYTES = 55e5;
+var MAX_SHOT_CHARS = 9e5;
+var PUBKEY_RE = /^[0-9a-f]{64}$/;
+var DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+function validPubkey(pk) {
+  return typeof pk === "string" && PUBKEY_RE.test(pk);
+}
+function cleanStyle(style) {
+  return FACE_STYLES.includes(style) ? style : "real";
+}
+function cleanPeers(list, owner) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const pk of list) {
+    if (validPubkey(pk) && pk !== owner && !out.includes(pk)) {
+      out.push(pk);
+      if (out.length >= 10) break;
+    }
+  }
+  return out;
+}
+function cleanShots(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const shots = {};
+  let count = 0;
+  for (const key of SHOT_KEYS) {
+    const val = raw[key];
+    if (typeof val !== "string" || !val) continue;
+    if (val.length > MAX_SHOT_CHARS || !DATA_URL_RE.test(val)) return null;
+    shots[key] = val;
+    count += 1;
+  }
+  return count > 0 ? shots : null;
+}
+function createFaceScanStore(dataDir, { now = () => Date.now() } = {}) {
+  const dir = join4(dataDir, "face-scans");
+  const tickets = /* @__PURE__ */ new Map();
+  const filePath = (owner) => join4(dir, owner + ".json");
+  const readRecord = (owner) => {
+    if (!validPubkey(owner)) return null;
+    const p = filePath(owner);
+    if (!existsSync3(p)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync4(p, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const writeRecord = (owner, rec) => {
+    mkdirSync4(dir, { recursive: true, mode: 448 });
+    const p = filePath(owner);
+    const tmp = p + ".tmp";
+    writeFileSync4(tmp, JSON.stringify(rec), { mode: 384 });
+    renameSync4(tmp, p);
+  };
+  return {
+    ticket(owner, input) {
+      if (!validPubkey(owner)) return { ok: false, error: "Invalid account key." };
+      const size = Number(input?.size);
+      if (!Number.isInteger(size) || size <= 0) return { ok: false, error: "That face scan is empty." };
+      if (size > MAX_SCAN_BYTES) return { ok: false, error: "That face scan is too large (5 MB at most)." };
+      for (const [k, v] of tickets) if (v.until < now()) tickets.delete(k);
+      const ticket = randomBytes5(16).toString("hex");
+      tickets.set(ticket, { owner, size, until: now() + 10 * 60 * 1e3 });
+      return { ok: true, ticket };
+    },
+    receive(ticket, req) {
+      const t = tickets.get(ticket);
+      if (!t || t.until < now()) {
+        tickets.delete(ticket);
+        return Promise.resolve({ ok: false, status: 404, error: "That upload expired. Try saving your face scan again." });
+      }
+      tickets.delete(ticket);
+      return new Promise((resolve) => {
+        const chunks = [];
+        let received = 0;
+        let done = false;
+        const finish = (res) => {
+          if (!done) {
+            done = true;
+            resolve(res);
+          }
+        };
+        req.on("data", (chunk) => {
+          received += chunk.length;
+          if (received > MAX_SCAN_BYTES || received > t.size + 4096) {
+            finish({ ok: false, status: 413, error: "Face scan upload was too large." });
+            req.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        req.on("error", () => finish({ ok: false, status: 400, error: "Upload was interrupted." }));
+        req.on("end", () => {
+          if (done) return;
+          let parsed;
+          try {
+            parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            finish({ ok: false, status: 400, error: "Face scan data could not be read." });
+            return;
+          }
+          const shots = cleanShots(parsed?.shots);
+          if (!shots) {
+            finish({ ok: false, status: 400, error: "Face scan needs at least one valid picture." });
+            return;
+          }
+          const prev = readRecord(t.owner) || {};
+          const next = {
+            owner: t.owner,
+            updatedAt: now(),
+            enabled: parsed.enabled === void 0 ? prev.enabled ?? true : Boolean(parsed.enabled),
+            style: parsed.style ? cleanStyle(parsed.style) : cleanStyle(prev.style),
+            allowedPeers: parsed.allowedPeers !== void 0 ? cleanPeers(parsed.allowedPeers, t.owner) : prev.allowedPeers || [],
+            shots
+          };
+          try {
+            writeRecord(t.owner, next);
+            finish({ ok: true, updatedAt: next.updatedAt, shotCount: Object.keys(shots).length });
+          } catch {
+            finish({ ok: false, status: 500, error: "Could not save face scan on the Umbrel." });
+          }
+        });
+      });
+    },
+    get(requester, requestedOwner) {
+      if (!validPubkey(requester)) return { ok: false, error: "Invalid account key." };
+      const target = requestedOwner || requester;
+      if (!validPubkey(target)) return { ok: false, error: "Invalid target account." };
+      const rec = readRecord(target);
+      if (!rec) return { ok: true, hasScan: false };
+      if (target === requester) {
+        return {
+          ok: true,
+          hasScan: Boolean(rec.shots && Object.keys(rec.shots).length > 0),
+          enabled: Boolean(rec.enabled),
+          style: cleanStyle(rec.style),
+          updatedAt: rec.updatedAt || 0,
+          shots: rec.shots || {}
+        };
+      }
+      const allowed = Array.isArray(rec.allowedPeers) && rec.allowedPeers.includes(requester);
+      if (!allowed || !rec.enabled) {
+        return { ok: true, hasScan: false };
+      }
+      return {
+        ok: true,
+        hasScan: Boolean(rec.shots && Object.keys(rec.shots).length > 0),
+        enabled: true,
+        style: cleanStyle(rec.style),
+        updatedAt: rec.updatedAt || 0,
+        shots: rec.shots || {}
+      };
+    },
+    updatePrefs(owner, input) {
+      if (!validPubkey(owner)) return { ok: false, error: "Invalid account key." };
+      const prev = readRecord(owner);
+      const next = {
+        owner,
+        updatedAt: prev?.updatedAt || 0,
+        enabled: input?.enabled !== void 0 ? Boolean(input.enabled) : prev?.enabled ?? true,
+        style: input?.style !== void 0 ? cleanStyle(input.style) : cleanStyle(prev?.style),
+        allowedPeers: input?.allowedPeers !== void 0 ? cleanPeers(input.allowedPeers, owner) : prev?.allowedPeers || [],
+        shots: prev?.shots || {}
+      };
+      writeRecord(owner, next);
+      return {
+        ok: true,
+        hasScan: Object.keys(next.shots).length > 0,
+        enabled: next.enabled,
+        style: next.style,
+        updatedAt: next.updatedAt
+      };
+    },
+    remove(owner) {
+      if (!validPubkey(owner)) return { ok: false, error: "Invalid account key." };
+      const p = filePath(owner);
+      if (!existsSync3(p)) return { ok: true, deleted: false };
+      try {
+        unlinkSync4(p);
+        return { ok: true, deleted: true };
+      } catch {
+        return { ok: false, error: "Could not remove face scan." };
+      }
+    }
+  };
+}
+
+// server/songfacts-core.mjs
+import { chmodSync, existsSync as existsSync4, mkdirSync as mkdirSync5, readFileSync as readFileSync5, renameSync as renameSync5, unlinkSync as unlinkSync5, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join5 } from "node:path";
 var SETLIST_BASE = "https://api.setlist.fm/rest/1.0";
 var MB_BASE = "https://musicbrainz.org/ws/2";
 var MB_USER_AGENT = "JamBandBoyBand/2.3.0 (https://github.com/yourdadyourmom8013/Party-App)";
@@ -1077,13 +1272,13 @@ function createSongFactsService({
   mbMinIntervalMs = 1050,
   maxPages = 5
 } = {}) {
-  const keyFile = join4(dataDir, "setlist-key.json");
-  const cacheFile = join4(dataDir, "songfacts-cache.json");
+  const keyFile = join5(dataDir, "setlist-key.json");
+  const cacheFile = join5(dataDir, "songfacts-cache.json");
   const memCache = /* @__PURE__ */ new Map();
   let mbLastAt = 0;
   function loadDiskCache() {
     try {
-      const raw = JSON.parse(readFileSync4(cacheFile, "utf8"));
+      const raw = JSON.parse(readFileSync5(cacheFile, "utf8"));
       if (raw && typeof raw === "object") {
         const now = Date.now();
         for (const [k, v] of Object.entries(raw)) {
@@ -1096,7 +1291,7 @@ function createSongFactsService({
   loadDiskCache();
   function saveDiskCache() {
     try {
-      mkdirSync4(dataDir, { recursive: true });
+      mkdirSync5(dataDir, { recursive: true });
       const now = Date.now();
       const obj = {};
       let count = 0;
@@ -1107,8 +1302,8 @@ function createSongFactsService({
         }
       }
       const tmp = cacheFile + ".tmp";
-      writeFileSync4(tmp, JSON.stringify(obj), { mode: 384 });
-      renameSync4(tmp, cacheFile);
+      writeFileSync5(tmp, JSON.stringify(obj), { mode: 384 });
+      renameSync5(tmp, cacheFile);
     } catch {
     }
   }
@@ -1127,7 +1322,7 @@ function createSongFactsService({
   }
   function readApiKey() {
     try {
-      const parsed = JSON.parse(readFileSync4(keyFile, "utf8"));
+      const parsed = JSON.parse(readFileSync5(keyFile, "utf8"));
       return typeof parsed?.apiKey === "string" ? parsed.apiKey.trim() : "";
     } catch {
       return "";
@@ -1143,16 +1338,16 @@ function createSongFactsService({
     if (!k || k.length < 8 || k.length > 128 || /\s/.test(k)) {
       return { ok: false, error: "That does not look like a valid setlist.fm API key." };
     }
-    mkdirSync4(dataDir, { recursive: true });
+    mkdirSync5(dataDir, { recursive: true });
     const tmp = keyFile + ".tmp";
-    writeFileSync4(tmp, JSON.stringify({ apiKey: k, savedAt: Date.now() }), { mode: 384 });
+    writeFileSync5(tmp, JSON.stringify({ apiKey: k, savedAt: Date.now() }), { mode: 384 });
     chmodSync(tmp, 384);
-    renameSync4(tmp, keyFile);
+    renameSync5(tmp, keyFile);
     return { ok: true, ...keyStatus() };
   }
   function clearApiKey() {
     try {
-      if (existsSync3(keyFile)) unlinkSync4(keyFile);
+      if (existsSync4(keyFile)) unlinkSync5(keyFile);
     } catch {
     }
     return { ok: true, configured: false, last4: "" };
@@ -1312,8 +1507,8 @@ function createSongFactsService({
 }
 
 // server/caretaker-core.mjs
-import { existsSync as existsSync4, readFileSync as readFileSync5, renameSync as renameSync5, writeFileSync as writeFileSync5, chmodSync as chmodSync2 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync5, readFileSync as readFileSync6, renameSync as renameSync6, writeFileSync as writeFileSync6, chmodSync as chmodSync2 } from "node:fs";
+import { join as join6 } from "node:path";
 var MAX_INCIDENTS = 40;
 var ALERT_GAP_MS = 30 * 60 * 1e3;
 var ALERT_MAX_PER_DAY = 6;
@@ -1321,11 +1516,11 @@ function redact(text) {
   return String(text ?? "").replace(/\b(?:https?|wss?|rtmps?):\/\/\S+/gi, "[link removed]").replace(/\b(username|password|token|key|auth)=([^&\s]+)/gi, "$1=[removed]").replace(/\b[0-9a-f]{32,}\b/gi, "[removed]").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300);
 }
 function createCaretakerLog(dataDir, { now = () => Date.now() } = {}) {
-  const file = join5(dataDir, "caretaker.json");
+  const file = join6(dataDir, "caretaker.json");
   let data = { v: 1, owner: "", incidents: [], alerts: [], needsYou: {} };
   try {
-    if (existsSync4(file)) {
-      const parsed = JSON.parse(readFileSync5(file, "utf8"));
+    if (existsSync5(file)) {
+      const parsed = JSON.parse(readFileSync6(file, "utf8"));
       if (parsed && parsed.v === 1 && Array.isArray(parsed.incidents)) data = { ...data, ...parsed };
     }
   } catch {
@@ -1333,9 +1528,9 @@ function createCaretakerLog(dataDir, { now = () => Date.now() } = {}) {
   function save() {
     try {
       const tmp = file + ".tmp";
-      writeFileSync5(tmp, JSON.stringify(data), { mode: 384 });
+      writeFileSync6(tmp, JSON.stringify(data), { mode: 384 });
       chmodSync2(tmp, 384);
-      renameSync5(tmp, file);
+      renameSync6(tmp, file);
     } catch {
     }
   }
@@ -1510,8 +1705,8 @@ function createHealthLoop({
 
 // server/stuck-guard.mjs
 import { Worker } from "node:worker_threads";
-import { writeFileSync as writeFileSync6, existsSync as existsSync5, unlinkSync as unlinkSync5 } from "node:fs";
-import { join as join6 } from "node:path";
+import { writeFileSync as writeFileSync7, existsSync as existsSync6, unlinkSync as unlinkSync6 } from "node:fs";
+import { join as join7 } from "node:path";
 var WORKER_CODE = [
   "const { parentPort, workerData } = require('node:worker_threads');",
   "const { writeFileSync } = require('node:fs');",
@@ -1526,7 +1721,7 @@ var WORKER_CODE = [
   "}, 5000);"
 ].join("\n");
 function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
-  const marker = join6(dataDir, "caretaker-" + name + "-restart.json");
+  const marker = join7(dataDir, "caretaker-" + name + "-restart.json");
   let worker;
   try {
     worker = new Worker(WORKER_CODE, { eval: true, workerData: { staleMs, marker } });
@@ -1553,8 +1748,8 @@ function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
     /** Returns true once if the previous run was ended by the guard. */
     tookMarker() {
       try {
-        if (!existsSync5(marker)) return false;
-        unlinkSync5(marker);
+        if (!existsSync6(marker)) return false;
+        unlinkSync6(marker);
         return true;
       } catch {
         return false;
@@ -1566,7 +1761,7 @@ function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
     },
     writeMarker() {
       try {
-        writeFileSync6(marker, "{}");
+        writeFileSync7(marker, "{}");
       } catch {
       }
     }
@@ -1693,7 +1888,7 @@ function createHasher(hashCons, info = {}) {
   Object.assign(hashC, info);
   return Object.freeze(hashC);
 }
-function randomBytes5(bytesLength = 32) {
+function randomBytes6(bytesLength = 32) {
   const cr = typeof globalThis === "object" ? globalThis.crypto : null;
   if (typeof cr?.getRandomValues !== "function")
     throw new Error("crypto.getRandomValues must be defined");
@@ -3224,7 +3419,7 @@ function challenge(...args) {
 function schnorrGetPublicKey(secretKey) {
   return schnorrGetExtPubKey(secretKey).bytes;
 }
-function schnorrSign(message, secretKey, auxRand = randomBytes5(32)) {
+function schnorrSign(message, secretKey, auxRand = randomBytes6(32)) {
   const { Fn } = Pointk1;
   const m = abytes(message, void 0, "message");
   const { bytes: px, scalar: d } = schnorrGetExtPubKey(secretKey);
@@ -3266,7 +3461,7 @@ function schnorrVerify(signature, message, publicKey) {
 var schnorr = /* @__PURE__ */ (() => {
   const size = 32;
   const seedLength = 48;
-  const randomSecretKey = (seed = randomBytes5(seedLength)) => {
+  const randomSecretKey = (seed = randomBytes6(seedLength)) => {
     return mapHashToField(seed, secp256k1_CURVE.n);
   };
   return {
@@ -3512,6 +3707,7 @@ function startPushServer({
   mediaOptions = {},
   photoOptions = {},
   fileOptions = {},
+  faceScanOptions = {},
   songFactsOptions = {},
   caretakerOptions = {},
   log = (line) => console.log(`[eyes-push] ${line}`)
@@ -3524,6 +3720,7 @@ function startPushServer({
   const photos = createPhotoStore(dataDir, { maxAgeMs: photoExpiryDays > 0 ? photoExpiryDays * 86400 * 1e3 : 0, ...photoOptions });
   const fileExpiryDays = Number(process.env.EYES_FILE_EXPIRY_DAYS || 0);
   const files = createFileStore(dataDir, { maxAgeMs: fileExpiryDays > 0 ? fileExpiryDays * 86400 * 1e3 : 0, ...fileOptions });
+  const facescans = createFaceScanStore(dataDir, faceScanOptions);
   const songFacts = createSongFactsService({ dataDir, fetchImpl, ...songFactsOptions });
   const runSweep = () => {
     try {
@@ -3536,17 +3733,17 @@ function startPushServer({
   const sweepTimer = setInterval(runSweep, mediaOptions.sweepEveryMs || SWEEP_EVERY_MS);
   sweepTimer.unref?.();
   const searchSent = /* @__PURE__ */ new Map();
-  const keyFile = join7(dataDir, "vapid.json");
+  const keyFile = join8(dataDir, "vapid.json");
   let subsLocked = false;
-  const subsFile = join7(dataDir, "subscriptions.json");
+  const subsFile = join8(dataDir, "subscriptions.json");
   function save(file, value) {
     if (file === subsFile && subsLocked) return false;
     try {
-      mkdirSync5(dataDir, { recursive: true });
+      mkdirSync6(dataDir, { recursive: true });
       const temp = `${file}.tmp`;
-      writeFileSync7(temp, JSON.stringify(value), { mode: 384 });
+      writeFileSync8(temp, JSON.stringify(value), { mode: 384 });
       chmodSync3(temp, 384);
-      renameSync6(temp, file);
+      renameSync7(temp, file);
       writable = true;
       return true;
     } catch {
@@ -3558,7 +3755,7 @@ function startPushServer({
   function load(file) {
     let text;
     try {
-      text = readFileSync6(file, "utf8");
+      text = readFileSync7(file, "utf8");
     } catch (error) {
       if (error.code === "ENOENT") return { missing: true };
       return { unreadable: true };
@@ -3753,6 +3950,12 @@ function startPushServer({
         media.serve(mediaMatch[1], req, res);
         return;
       }
+      const faceUploadMatch = /^\/push\/facescan-upload\/([0-9a-f]{32})$/.exec(path);
+      if (req.method === "PUT" && faceUploadMatch) {
+        const result = await facescans.receive(faceUploadMatch[1], req);
+        reply(res, result.ok ? 200 : result.status, result.ok ? { ok: true, updatedAt: result.updatedAt, shotCount: result.shotCount } : { error: result.error });
+        return;
+      }
       const uploadMatch = /^\/push\/upload\/([0-9a-f]{32})$/.exec(path);
       if (req.method === "PUT" && uploadMatch) {
         const result = await media.receive(uploadMatch[1], req);
@@ -3772,7 +3975,7 @@ function startPushServer({
         return;
       }
       if (path !== "/push/caretaker" && path !== "/push/caretaker-owner") {
-        if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
+        if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/facescan-ticket", "/push/facescan-get", "/push/facescan-prefs", "/push/facescan-delete", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
           reply(res, 404, { error: "not found" });
           return;
         }
@@ -3863,6 +4066,26 @@ function startPushServer({
       if (path === "/push/file-ticket") {
         const result = files.ticket(me, input);
         reply(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (path === "/push/facescan-ticket") {
+        const result = facescans.ticket(me, input);
+        reply(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (path === "/push/facescan-get") {
+        const result = facescans.get(me, typeof input.owner === "string" ? input.owner : "");
+        reply(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (path === "/push/facescan-prefs") {
+        const result = facescans.updatePrefs(me, input);
+        reply(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      if (path === "/push/facescan-delete") {
+        const result = facescans.remove(me);
+        reply(res, result.ok ? 200 : 500, result);
         return;
       }
       if (path === "/push/setlist-key") {
@@ -4009,8 +4232,8 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
   if (isRoot) {
     [uid, gid] = runAs.split(":").map(Number);
     if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid === 0) throw new Error("EYES_PUSH_RUN_AS must be a non-root uid:gid");
-    attempt("create the data folder", () => mkdirSync5(dataDir, { recursive: true }));
-    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join7(dataDir, name))]) {
+    attempt("create the data folder", () => mkdirSync6(dataDir, { recursive: true }));
+    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join8(dataDir, name))]) {
       const info = owned(path);
       if (!info || info.link) continue;
       if (info.uid !== uid || info.gid !== gid) attempt(`give ${path === dataDir ? "the data folder" : "a data file"} to uid ${uid}`, () => lchownSync(path, uid, gid));
@@ -4021,7 +4244,7 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
     if (process.getuid() === 0) warn("still running as root");
   }
   const me = typeof process.getuid === "function" ? process.getuid() : null;
-  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join7(dataDir, name), 384])]) {
+  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join8(dataDir, name), 384])]) {
     const info = owned(path);
     if (!info || info.link) continue;
     if (me !== null && info.uid !== me) {
