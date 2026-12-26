@@ -183,6 +183,10 @@ def send_to_user(conn, lock, uid, kind, payload, skip_open=True):
                 return 0, 0, 0
         subs = conn.execute("SELECT endpoint_hash, endpoint, p256dh, auth, session_hash FROM push_subs "
                             "WHERE user_id = ? AND disabled_at IS NULL", (uid,)).fetchall()
+    if kind != "test":   # 0.14.0: lock-screen privacy, decided here so every kind of notification is covered
+        with lock:
+            if lock_hidden(conn, uid):
+                payload = hide_for_lock_screen(kind, payload)
     sent = failed = skipped = 0
     for eh, endpoint, p256dh, auth, sess in subs:
         if skip_open and is_open(sess):
@@ -330,6 +334,31 @@ def more_prefs(conn, uid):
     return {"cal_alerts": bool(r[0]), "grocery": r[1] if r[1] in ("each", "daily", "off") else "daily",
             "grocery_time": r[2] or "17:00", "caretaker": r[3] if r[3] in CARETAKER_CHOICES else "problems",
             "reactions": bool(r[4]), "receipts": bool(r[5])}
+
+
+# 0.14.0: "Hide message text on lock screen", per person. Kept in the existing meta table (key lockhide:<user id>),
+# so the database layout does not change (no migration). On: every notification for that person says only
+# "New message in Family" (chat) or "New update in Family" (everything else), with no sender and no content.
+LOCKHIDE_PREFIX = "lockhide:"
+
+
+def lock_hidden(conn, uid):
+    try:
+        r = conn.execute("SELECT v FROM meta WHERE k = ?", (LOCKHIDE_PREFIX + str(uid),)).fetchone()
+    except Exception:
+        return False
+    return bool(r) and r[0] == "1"
+
+
+def set_lock_hidden(conn, uid, on):
+    conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (LOCKHIDE_PREFIX + str(uid), "1" if on else "0"))
+
+
+def hide_for_lock_screen(kind, payload):
+    out = dict(payload or {})
+    out["title"] = "Family"
+    out["body"] = "New message in Family" if kind in ("chat", "reaction") else "New update in Family"
+    return out
 
 
 def previews_on(conn):

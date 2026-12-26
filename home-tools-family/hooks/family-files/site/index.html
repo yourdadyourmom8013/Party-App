@@ -7,13 +7,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Family">
 <meta name="theme-color" content="#1f7a35">
-<meta name="family-version" content="0.13.0">
+<meta name="family-version" content="0.14.0">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <script src="/themes.js"></script>
 <script src="/help-text.js"></script>
 <script src="/info-tips.js"></script>
-<link rel="stylesheet" href="/app-0.13.0.css">
+<link rel="stylesheet" href="/app-0.14.0.css">
 <link rel="stylesheet" href="/themes.css">
 <title>Family</title>
 </head>
@@ -33,7 +33,7 @@
       <form class="composer" id="composer">
         <button type="button" id="photo" title="Add a picture" aria-label="Add a picture">📷</button>
         <button type="button" id="gifbtn" class="gifbtn" title="Family GIFs" aria-label="Family GIFs">GIF</button>
-        <input type="file" id="file" accept="image/*" class="hidden">
+        <input type="file" id="file" accept="image/*" multiple class="hidden">
         <textarea id="text" rows="1" placeholder="Message" maxlength="4000"></textarea>
         <button class="primary" type="submit" id="send">Send</button>
       </form>
@@ -90,6 +90,6 @@
 </div>
 <div class="sheet hidden" id="sheet"><div class="panel" id="panel"></div></div>
 <script src="/boot.js"></script>
-<script src="/app-0.13.0.js"></script>
+<script src="/app-0.14.0.js"></script>
 </body>
 </html>

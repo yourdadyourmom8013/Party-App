@@ -2766,6 +2766,7 @@ class Handler(BaseHTTPRequestHandler):
         user, _, _ = self.session()
         data = self.read_json(1024)
         gid, room, mid = str(data.get("gif") or ""), str(data.get("room") or ""), str(data.get("id") or "")
+        caption = str(data.get("body") or "").replace("\r\n", "\n").strip()[:MAX_TEXT]   # 0.14.0: optional caption from the preview tray
         if not ID_RE.match(mid):
             mid = "m-" + uuid.uuid4().hex
         if disk_flags().get("uploads_paused"):
@@ -2783,12 +2784,12 @@ class Handler(BaseHTTPRequestHandler):
             iid = self.gif_copy(conn, g[0], user)
             now = c.now()
             if room:
-                conn.execute("INSERT INTO room_messages (id, room_id, user_id, body, image_id, created) VALUES (?, ?, ?, '', ?, ?)",
-                             (mid, room, user["id"], iid, now))
+                conn.execute("INSERT INTO room_messages (id, room_id, user_id, body, image_id, created) VALUES (?, ?, ?, ?, ?, ?)",
+                             (mid, room, user["id"], caption, iid, now))
                 act = set(notify.active_ids(conn))
                 others = [r[0] for r in conn.execute("SELECT user_id FROM room_members WHERE room_id = ? AND user_id != ?", (room, user["id"])).fetchall() if r[0] in act]
             else:
-                conn.execute("INSERT INTO messages (id, user_id, body, image_id, created) VALUES (?, ?, '', ?, ?)", (mid, user["id"], iid, now))
+                conn.execute("INSERT INTO messages (id, user_id, body, image_id, created) VALUES (?, ?, ?, ?, ?)", (mid, user["id"], caption, iid, now))
                 others = [r[0] for r in conn.execute("SELECT id FROM users WHERE disabled = 0 AND id != ?", (user["id"],)).fetchall()]
             conn.commit()
             previews = notify.previews_on(conn)
@@ -2882,6 +2883,26 @@ class Handler(BaseHTTPRequestHandler):
             phones = conn.execute("SELECT COUNT(*) FROM push_subs WHERE user_id = ? AND disabled_at IS NULL", (user["id"],)).fetchone()[0]
             prefs = self.prefs(conn, user["id"])
         return self.send(200, {"on": on, "devices_on": phones, "prefs": prefs, "helper": notify.helper_health()})
+
+    # 0.14.0: "Hide message text on lock screen", per person (separate from the older notification choices)
+    def lockhide_get(self):
+        user, _, _ = self.session()
+        conn = self.conn()
+        with DB_LOCK:
+            on = notify.lock_hidden(conn, user["id"])
+        return self.send(200, {"lock_hide": on})
+
+    def lockhide_post(self):
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        if not isinstance(data.get("lock_hide"), bool):
+            raise HttpError(400, "bad-lock-hide")
+        conn = self.conn()
+        with DB_LOCK:
+            notify.set_lock_hidden(conn, user["id"], data["lock_hide"])
+            conn.commit()
+            on = notify.lock_hidden(conn, user["id"])
+        return self.send(200, {"ok": True, "lock_hide": on})
 
     def push_prefs(self):
         user, _, _ = self.session()
@@ -3032,6 +3053,8 @@ ROUTES = {
     ("POST", "/api/push/unsubscribe"): Handler.push_unsubscribe,
     ("POST", "/api/push/state"): Handler.push_state,
     ("POST", "/api/push/prefs"): Handler.push_prefs,
+    ("GET", "/api/push/lockhide"): Handler.lockhide_get,      # 0.14.0
+    ("POST", "/api/push/lockhide"): Handler.lockhide_post,    # 0.14.0
     ("POST", "/api/push/test"): Handler.push_test,
     ("POST", "/api/presence"): Handler.presence,
     ("GET", "/api/rooms"): Handler.rooms_get,

@@ -177,3 +177,67 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--input-focus
 /* Neighbouring-month days are faded in Classic (opacity .5). In the other looks they stay readable instead. */
 :root[data-theme]:not([data-theme="classic"]) .month button.day.other,
 :root[data-theme]:not([data-theme="classic"]) .pkgrid button.pk.other { opacity: 1; }
+
+/* ======================= Family 0.14.0 ======================= */
+
+/* ---------- 0.14.0: holiday help icons (inline SVG drawn by info-tips.js) ---------- */
+.infotip .infoicons { display: none; }
+.infotip .infoicon { display: none; width: 28px; height: 28px; }
+:root:is([data-theme="christmas"], [data-theme="holiday"], [data-theme="newyear"], [data-theme="valentine"], [data-theme="patrick"],
+  [data-theme="easter"], [data-theme="july4"], [data-theme="halloween"], [data-theme="thanksgiving"]) .infotip > span:not(.infoicons) { display: none; }
+:root:is([data-theme="christmas"], [data-theme="holiday"], [data-theme="newyear"], [data-theme="valentine"], [data-theme="patrick"],
+  [data-theme="easter"], [data-theme="july4"], [data-theme="halloween"], [data-theme="thanksgiving"]) .infotip .infoicons { display: inline-flex; }
+:root:is([data-theme="christmas"], [data-theme="holiday"]) .infotip .infoicon-christmas,
+:root[data-theme="newyear"] .infotip .infoicon-newyear,
+:root[data-theme="valentine"] .infotip .infoicon-valentine,
+:root[data-theme="patrick"] .infotip .infoicon-patrick,
+:root[data-theme="easter"] .infotip .infoicon-easter,
+:root[data-theme="july4"] .infotip .infoicon-july4,
+:root[data-theme="halloween"] .infotip .infoicon-halloween,
+:root[data-theme="thanksgiving"] .infotip .infoicon-thanksgiving { display: block; }
+
+/* ---------- 0.14.0: Today cards: the help button sits right beside the card's link (Open / Calendar) ---------- */
+.cardhead > .infotip { margin-left: auto; }
+.cardhead > .infotip + button.link { padding-left: .15rem; }
+
+/* ---------- 0.14.0: chat bubbles that match the holiday look ----------
+   Sent (.mine) and received bubbles each get holiday colours, with readable text (WCAG AA, checked by a test).
+   Timestamps (.who) and "Seen by" sit on the page background and keep their usual colours. */
+:root[data-theme="christmas"], :root[data-theme="holiday"] { --bub-mine-bg: #14532d; --bub-mine-fg: #ffffff; --bub-mine-edge: #e0b84a;
+  --bub-bg: #9b2335; --bub-fg: #ffffff; --bub-edge: #e0b84a; }
+:root[data-theme="newyear"] { --bub-mine-bg: #e6c35c; --bub-mine-fg: #1a1405; --bub-mine-edge: #f6e3a1;
+  --bub-bg: #2a2c33; --bub-fg: #f2f2f2; --bub-edge: #c8ccd4; }
+:root[data-theme="valentine"] { --bub-mine-bg: #b0124a; --bub-mine-fg: #ffffff; --bub-mine-edge: #f3a6c0;
+  --bub-bg: #fbd5e1; --bub-fg: #4a0d24; --bub-edge: #e75480; }
+:root[data-theme="patrick"] { --bub-mine-bg: #1e6b34; --bub-mine-fg: #ffffff; --bub-mine-edge: #d4a017;
+  --bub-bg: #d9f0d3; --bub-fg: #102414; --bub-edge: #d4a017; }
+:root[data-theme="easter"] { --bub-mine-bg: #d9ccf2; --bub-mine-fg: #2c2150; --bub-mine-edge: #b7a4e0;
+  --bub-bg: #d3f0dc; --bub-fg: #1d3b28; --bub-edge: #f2b8cd; }
+:root[data-theme="july4"] { --bub-mine-bg: #1f3f8f; --bub-mine-fg: #ffffff; --bub-mine-edge: #b22234;
+  --bub-bg: #b22234; --bub-fg: #ffffff; --bub-edge: #1f3f8f; }
+:root[data-theme="halloween"] { --bub-mine-bg: #f28c28; --bub-mine-fg: #1d1005; --bub-mine-edge: #8e5bd6;
+  --bub-bg: #4a2d73; --bub-fg: #f6efff; --bub-edge: #f28c28; }
+:root[data-theme="thanksgiving"] { --bub-mine-bg: #8a4b1f; --bub-mine-fg: #ffffff; --bub-mine-edge: #d4a017;
+  --bub-bg: #f3d9b5; --bub-fg: #3a2210; --bub-edge: #c8651b; }
+:root:is([data-theme="christmas"], [data-theme="holiday"], [data-theme="newyear"], [data-theme="valentine"], [data-theme="patrick"],
+  [data-theme="easter"], [data-theme="july4"], [data-theme="halloween"], [data-theme="thanksgiving"]) .msg:not(.mine) .b {
+  background: var(--bub-bg); color: var(--bub-fg); border: 2px solid var(--bub-edge); }
+:root:is([data-theme="christmas"], [data-theme="holiday"], [data-theme="newyear"], [data-theme="valentine"], [data-theme="patrick"],
+  [data-theme="easter"], [data-theme="july4"], [data-theme="halloween"], [data-theme="thanksgiving"]) .msg.mine .b {
+  background: var(--bub-mine-bg); color: var(--bub-mine-fg); border: 2px solid var(--bub-mine-edge); }
+
+/* ---------- 0.14.0: preview tray in the chat composer (nothing is sent until Send) ---------- */
+.attach { flex-wrap: wrap; align-items: flex-start; gap: .4rem .6rem; }
+.attach .trayhead { flex-basis: 100%; margin: 0; }
+.attach .trayitems { display: flex; gap: .5rem; overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; padding: .2rem 0; }
+.attach .trayitem { position: relative; flex: none; width: 5.2rem; display: flex; flex-direction: column; align-items: center; }
+.attach .trayitem img { width: 5rem; height: 5rem; max-width: 5rem; max-height: 5rem; object-fit: cover; border-radius: .6rem; border: 1px solid var(--line); background: var(--card); }
+.attach .trayitem .trayx { position: absolute; top: -.15rem; right: -.15rem; width: 44px; height: 44px; min-width: 44px; min-height: 44px;
+  padding: 0; border: 0; border-radius: 50%; background: transparent; display: flex; align-items: flex-start; justify-content: flex-end; }
+.attach .trayitem .trayx span { display: inline-flex; align-items: center; justify-content: center; width: 1.6rem; height: 1.6rem; border-radius: 50%;
+  background: #000a; color: #fff; font-size: 1.1rem; line-height: 1; border: 1.5px solid #fff; }
+.attach .trayitem .small { max-width: 5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach .trayclear { margin-left: auto; min-height: 44px; }
+
+/* ---------- 0.14.0: lock-screen privacy switch on Me ---------- */
+.lockprivacy .check { min-height: 44px; }

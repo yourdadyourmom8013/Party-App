@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.13.0"
+version: "0.14.0"
 tagline: Private family chat, calendar with to-dos, notes and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,14 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.14.0: holiday help icons. On a holiday look the small i buttons become a matching icon that still has a tiny i,
+  such as a Christmas tree, a badge with the new year, or a pastel Easter bunny. Classic and Dark keep the plain i.
+  On Today, the help button now sits right beside Open. Chat bubbles take the holiday colours, and Classic and Dark
+  stay the same. Pictures and GIFs now wait in a preview above the message box, where you can remove any of them or
+  add a caption, and nothing is sent until you tap Send. You can pick several photos at once. Me has a new switch,
+  "Hide message text on lock screen", saved for you on the Umbrel. When it is on, your notifications only say
+  "New message in Family". Nothing in your data changes.
+
   0.13.0: small i buttons next to features explain what each one does and how to use it.
   Turn them on or off under Me. They start on. Nothing in your data changes.
 

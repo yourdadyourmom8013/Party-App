@@ -15,7 +15,7 @@ import sys
 import time
 
 DATA = os.environ.get("FAMILY_DATA", "/data")
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 
 def p(*parts):
