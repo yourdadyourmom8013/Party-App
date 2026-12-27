@@ -1,12 +1,12 @@
 // server/stream-server.mjs
 import { createServer } from "node:http";
-import { mkdirSync as mkdirSync2 } from "node:fs";
+import { mkdirSync as mkdirSync3 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/config.js
-var APP_VERSION = "2.8.2";
+var APP_VERSION = "3.1.0";
 
 // server/push-core.mjs
 import { createHash } from "node:crypto";
@@ -1932,20 +1932,276 @@ function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
   };
 }
 
+// server/guide-core.mjs
+import { existsSync as existsSync2, mkdirSync, statSync, readFileSync, writeFileSync as writeFileSync2, renameSync } from "node:fs";
+import { join as join2 } from "node:path";
+import { createHash as createHash2 } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+var MAX_GUIDE_BYTES = 80 * 1024 * 1024;
+var GUIDE_REFRESH_MS = 6 * 60 * 60 * 1e3;
+var LOGO_MAX_BYTES = 512 * 1024;
+var LOGO_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
+var LOGO_FAIL_TTL_MS = 6 * 60 * 60 * 1e3;
+function guideUrlFor(playlistUrl, headerText = "") {
+  const header = String(headerText || "").split(/\r?\n/, 3).join("\n");
+  const m = /(?:url-tvg|x-tvg-url)="([^"]+)"/i.exec(header);
+  if (m) {
+    const first = m[1].split(",")[0].trim();
+    try {
+      const u = new URL(first);
+      if (u.protocol === "http:" || u.protocol === "https:") return u.toString();
+    } catch {
+    }
+  }
+  try {
+    const u = new URL(String(playlistUrl || ""));
+    const user = u.searchParams.get("username");
+    const pass = u.searchParams.get("password");
+    if (!user || !pass) return "";
+    const path = u.pathname.replace(/\/(get|playlist)\.php$/i, "/xmltv.php");
+    if (path === u.pathname && !/\.php$/i.test(u.pathname)) return "";
+    const g = new URL(u.origin + path);
+    g.searchParams.set("username", user);
+    g.searchParams.set("password", pass);
+    return g.toString();
+  } catch {
+    return "";
+  }
+}
+function parseXmltvTime(value) {
+  const m = /^\s*(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?\s*([+-]\d{4})?/.exec(String(value || ""));
+  if (!m) return NaN;
+  let t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+  if (m[7]) {
+    const sign = m[7][0] === "-" ? -1 : 1;
+    t -= sign * (+m[7].slice(1, 3) * 60 + +m[7].slice(3, 5)) * 6e4;
+  }
+  return t;
+}
+function decodeEntities(s) {
+  return String(s || "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => {
+    try {
+      return String.fromCodePoint(+n);
+    } catch {
+      return "";
+    }
+  }).replace(/&#x([0-9a-f]+);/gi, (_, n) => {
+    try {
+      return String.fromCodePoint(parseInt(n, 16));
+    } catch {
+      return "";
+    }
+  }).replace(/&amp;/g, "&").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+}
+function attr(tag, name) {
+  const m = new RegExp("\\s" + name + '="([^"]*)"', "i").exec(tag);
+  return m ? m[1] : "";
+}
+function parseXmltv(text, wanted, { from = 0, to = Infinity } = {}) {
+  const out = /* @__PURE__ */ new Map();
+  const src = String(text || "");
+  const re = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi;
+  let m;
+  while (m = re.exec(src)) {
+    const head = m[1];
+    const ch = decodeEntities(attr(head, "channel")).toLowerCase();
+    if (!ch || wanted && !wanted.has(ch)) continue;
+    const start = parseXmltvTime(attr(head, "start"));
+    let stop = parseXmltvTime(attr(head, "stop"));
+    if (!Number.isFinite(start)) continue;
+    if (!Number.isFinite(stop) || stop <= start) stop = start + 60 * 6e4;
+    if (stop <= from || start >= to) continue;
+    const body = m[2];
+    const t = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(body);
+    const s = /<sub-title\b[^>]*>([\s\S]*?)<\/sub-title>/i.exec(body);
+    const title = decodeEntities(t ? t[1] : "").slice(0, 140);
+    if (!title) continue;
+    const sub = decodeEntities(s ? s[1] : "").slice(0, 140);
+    if (!out.has(ch)) out.set(ch, []);
+    out.get(ch).push({ start, stop, title, sub });
+  }
+  for (const list of out.values()) list.sort((a, b) => a.start - b.start);
+  return out;
+}
+function nowNext(list, now) {
+  let nowP = null;
+  let nextP = null;
+  for (const p of list || []) {
+    if (p.start <= now && now < p.stop) {
+      if (!nowP) nowP = p;
+      continue;
+    }
+    if (p.start > now) {
+      nextP = p;
+      break;
+    }
+  }
+  return { now: nowP, next: nextP };
+}
+function createGuideStore({ dataDir, fetchImpl = fetch, now = () => Date.now(), log = () => {
+} } = {}) {
+  const cachePath = dataDir ? join2(dataDir, "guide-cache.json") : null;
+  const logoDir = dataDir ? join2(dataDir, "logo-cache") : null;
+  let programmes = /* @__PURE__ */ new Map();
+  let fetchedAt = 0;
+  let status = "none";
+  let loading = null;
+  const logoMemo = /* @__PURE__ */ new Map();
+  const logoFails = /* @__PURE__ */ new Map();
+  const logoPending = /* @__PURE__ */ new Map();
+  if (cachePath && existsSync2(cachePath)) {
+    try {
+      const c = JSON.parse(readFileSync(cachePath, "utf8"));
+      programmes = new Map(Object.entries(c.programmes || {}));
+      fetchedAt = Number(c.fetchedAt) || 0;
+      status = programmes.size ? "ok" : "none";
+    } catch {
+    }
+  }
+  function saveCache() {
+    if (!cachePath) return;
+    try {
+      mkdirSync(dataDir, { recursive: true, mode: 448 });
+      const tmp = cachePath + ".tmp";
+      writeFileSync2(tmp, JSON.stringify({ fetchedAt, programmes: Object.fromEntries(programmes) }), { mode: 384 });
+      renameSync(tmp, cachePath);
+    } catch {
+    }
+  }
+  async function fetchBytes(url, maxBytes, timeoutMs) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const r = await fetchImpl(url, { signal: ctrl.signal, redirect: "follow" });
+      if (!r.ok) return { ok: false, status: r.status };
+      let buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length > maxBytes) return { ok: false, status: 0, tooBig: true };
+      if (buf.length > 2 && buf[0] === 31 && buf[1] === 139) {
+        try {
+          buf = gunzipSync(buf, { maxOutputLength: maxBytes * 4 });
+        } catch {
+          return { ok: false };
+        }
+      }
+      return { ok: true, buf, type: String(r.headers?.get?.("content-type") || "") };
+    } catch {
+      return { ok: false };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function ensure(catalog, { force = false } = {}) {
+    if (loading) return loading;
+    if (!force && fetchedAt && now() - fetchedAt < GUIDE_REFRESH_MS) return status;
+    loading = (async () => {
+      try {
+        const playlistUrl = catalog.playlistUrlForGuide?.() || "";
+        if (!playlistUrl) {
+          status = "none";
+          return status;
+        }
+        const pl = await fetchBytes(playlistUrl, 24 * 1024 * 1024, 2e4);
+        const header = pl.ok ? pl.buf.toString("utf8", 0, 2e3) : "";
+        const guideUrl = guideUrlFor(playlistUrl, header);
+        if (!guideUrl) {
+          status = "no-guide";
+          fetchedAt = now();
+          return status;
+        }
+        const g = await fetchBytes(guideUrl, MAX_GUIDE_BYTES, 6e4);
+        if (!g.ok) {
+          status = programmes.size ? "ok" : "failed";
+          fetchedAt = programmes.size ? fetchedAt : now() - GUIDE_REFRESH_MS + 15 * 6e4;
+          return status;
+        }
+        const wanted = new Set(catalog.allChannels().map((c) => String(c.tvgId || "").toLowerCase()).filter(Boolean));
+        const t = now();
+        const parsed = parseXmltv(g.buf.toString("utf8"), wanted, { from: t - 6 * 60 * 6e4, to: t + 48 * 60 * 6e4 });
+        programmes = parsed;
+        fetchedAt = t;
+        status = parsed.size ? "ok" : "no-guide";
+        saveCache();
+        log(`guide loaded for ${parsed.size} channels`);
+        return status;
+      } finally {
+        loading = null;
+      }
+    })();
+    return loading;
+  }
+  function guideFor(channels) {
+    const t = now();
+    const entries = {};
+    for (const ch of channels) {
+      const list = programmes.get(String(ch.tvgId || "").toLowerCase());
+      if (!list) continue;
+      const { now: n, next: x } = nowNext(list, t);
+      if (!n && !x) continue;
+      const clean2 = (p) => p ? { title: p.title, sub: p.sub || "", start: p.start, stop: p.stop } : null;
+      entries[ch.id] = { now: clean2(n), next: clean2(x) };
+    }
+    return { ok: true, status, updatedAt: fetchedAt, now: t, entries };
+  }
+  function logoKey(url) {
+    return createHash2("sha256").update(url).digest("hex").slice(0, 32);
+  }
+  async function logo(channel) {
+    const url = String(channel?.logo || "");
+    if (!/^https?:\/\//i.test(url)) return null;
+    const key = logoKey(url);
+    if (logoMemo.has(key)) return logoMemo.get(key);
+    const failedAt = logoFails.get(key) || 0;
+    if (failedAt && now() - failedAt < LOGO_FAIL_TTL_MS) return null;
+    if (logoPending.has(key)) return logoPending.get(key);
+    const job = (async () => {
+      const file = logoDir ? join2(logoDir, key) : null;
+      const meta = file ? file + ".type" : null;
+      try {
+        if (file && existsSync2(file) && now() - statSync(file).mtimeMs < LOGO_TTL_MS) {
+          const hit = { buf: readFileSync(file), type: existsSync2(meta) ? readFileSync(meta, "utf8") : "image/png" };
+          logoMemo.set(key, hit);
+          return hit;
+        }
+      } catch {
+      }
+      const r = await fetchBytes(url, LOGO_MAX_BYTES, 1e4);
+      const type = (r.type || "").split(";")[0].trim().toLowerCase();
+      if (!r.ok || !/^image\/(png|jpeg|jpg|webp|gif|svg\+xml)$/.test(type)) {
+        logoFails.set(key, now());
+        return null;
+      }
+      const got = { buf: r.buf, type: type === "image/jpg" ? "image/jpeg" : type };
+      logoMemo.set(key, got);
+      try {
+        if (file) {
+          mkdirSync(logoDir, { recursive: true, mode: 448 });
+          writeFileSync2(file, got.buf, { mode: 384 });
+          writeFileSync2(meta, got.type, { mode: 384 });
+        }
+      } catch {
+      }
+      return got;
+    })().finally(() => logoPending.delete(key));
+    logoPending.set(key, job);
+    return job;
+  }
+  return { ensure, guideFor, logo, status: () => status };
+}
+
 // server/stream-core.mjs
-import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
   createReadStream,
-  existsSync as existsSync2,
-  mkdirSync,
-  readFileSync,
+  existsSync as existsSync3,
+  mkdirSync as mkdirSync2,
+  readFileSync as readFileSync2,
   rmSync,
-  statSync,
-  writeFileSync as writeFileSync2
+  statSync as statSync2,
+  writeFileSync as writeFileSync3
 } from "node:fs";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 
 // src/m3u.js
 var SMALL_CAPS_MAP = {
@@ -2104,14 +2360,14 @@ function parseM3u(text) {
       const comma = line.lastIndexOf(",");
       const attrsPart = comma >= 0 ? line.slice(8, comma) : line.slice(8);
       const displayName = cleanChannelText(comma >= 0 ? line.slice(comma + 1) : "");
-      const attr = (key) => {
+      const attr2 = (key) => {
         const re = new RegExp(key + '="([^"]*)"', "i");
         const m = attrsPart.match(re);
         return m ? cleanChannelText(m[1]) : "";
       };
-      const tvgId = attr("tvg-id");
-      const tvgName = attr("tvg-name");
-      const group = attr("group-title") || "Other";
+      const tvgId = attr2("tvg-id");
+      const tvgName = attr2("tvg-name");
+      const group = attr2("group-title") || "Other";
       const logo = (() => {
         const re = /tvg-logo="([^"]*)"/i;
         const m = attrsPart.match(re);
@@ -2200,7 +2456,7 @@ function clampMaxStreams(val) {
   return Math.min(2, n);
 }
 function stableChannelId(ch, index) {
-  const hash = createHash2("sha256").update(`${ch.tvgId || ""}|${ch.group || ""}|${ch.name || ""}|${index}`).digest("hex").slice(0, 12);
+  const hash = createHash3("sha256").update(`${ch.tvgId || ""}|${ch.group || ""}|${ch.name || ""}|${index}`).digest("hex").slice(0, 12);
   return `ch-${hash}`;
 }
 function buildFfmpegArgs(url, outDir, mode = "copy") {
@@ -2257,8 +2513,8 @@ function buildFfmpegArgs(url, outDir, mode = "copy") {
     "-hls_flags",
     "delete_segments+append_list+omit_endlist",
     "-hls_segment_filename",
-    join2(outDir, "seg_%05d.ts"),
-    join2(outDir, "index.m3u8")
+    join3(outDir, "seg_%05d.ts"),
+    join3(outDir, "index.m3u8")
   ];
   return [...base, ...codec, ...hls];
 }
@@ -2281,7 +2537,7 @@ function killProc(proc) {
   t.unref?.();
 }
 function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now() } = {}) {
-  const configPath = dataDir ? join2(dataDir, "config.json") : null;
+  const configPath = dataDir ? join3(dataDir, "config.json") : null;
   let config = {
     playlistUrl: "",
     maxStreams: 1,
@@ -2291,9 +2547,10 @@ function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now()
   let groups = [];
   let urlById = /* @__PURE__ */ new Map();
   let channelById = /* @__PURE__ */ new Map();
-  if (configPath && existsSync2(configPath)) {
+  let logoById = /* @__PURE__ */ new Map();
+  if (configPath && existsSync3(configPath)) {
     try {
-      const parsed = JSON.parse(readFileSync(configPath, "utf8"));
+      const parsed = JSON.parse(readFileSync2(configPath, "utf8"));
       config.playlistUrl = validateStreamUrl(parsed.playlistUrl) || "";
       config.maxStreams = clampMaxStreams(parsed.maxStreams);
       config.updatedAt = Number(parsed.updatedAt) || 0;
@@ -2302,8 +2559,8 @@ function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now()
   }
   function saveConfig() {
     if (!configPath) return;
-    mkdirSync(dataDir, { recursive: true, mode: 448 });
-    writeFileSync2(configPath, JSON.stringify(config), { mode: 384 });
+    mkdirSync2(dataDir, { recursive: true, mode: 448 });
+    writeFileSync3(configPath, JSON.stringify(config), { mode: 384 });
     try {
       chmodSync(configPath, 384);
     } catch {
@@ -2314,6 +2571,7 @@ function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now()
     const nextSafe = [];
     const nextUrls = /* @__PURE__ */ new Map();
     const nextById = /* @__PURE__ */ new Map();
+    const nextLogo = /* @__PURE__ */ new Map();
     for (let i2 = 0; i2 < parsed.length; i2 += 1) {
       const raw = parsed[i2];
       const id = stableChannelId(raw, i2);
@@ -2321,11 +2579,13 @@ function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now()
       nextSafe.push(safe);
       nextUrls.set(id, raw.url);
       nextById.set(id, safe);
+      if (/^https?:\/\//i.test(String(raw.logo || ""))) nextLogo.set(id, String(raw.logo));
     }
     safeChannels = nextSafe;
     groups = channelGroups(nextSafe);
     urlById = nextUrls;
     channelById = nextById;
+    logoById = nextLogo;
     config.updatedAt = now();
     return nextSafe.length;
   }
@@ -2429,7 +2689,11 @@ function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now()
     getMaxStreams: () => config.maxStreams,
     isConfigured: () => Boolean(config.playlistUrl),
     // Exposed for unit testing with synthetic playlists without writing credentials
-    _loadM3uTextForTest: indexM3uText
+    _loadM3uTextForTest: indexM3uText,
+    // 3.1.0: used only inside the Umbrel by the guide store; never sent to phones.
+    playlistUrlForGuide: () => config.playlistUrl,
+    allChannels: () => safeChannels,
+    logoFor: (id) => logoById.get(String(id || "")) || ""
   };
 }
 function createStreamManager({
@@ -2494,7 +2758,7 @@ function createStreamManager({
     return { removed };
   }
   function waitForPlaylist(s, timeoutMs) {
-    const playlistPath = join2(s.dir, "index.m3u8");
+    const playlistPath = join3(s.dir, "index.m3u8");
     const started = Date.now();
     return new Promise((resolve) => {
       const check = () => {
@@ -2502,9 +2766,9 @@ function createStreamManager({
           resolve({ ok: false, exited: true, busy: s.providerBusy });
           return;
         }
-        if (existsSync2(playlistPath)) {
+        if (existsSync3(playlistPath)) {
           try {
-            const text = readFileSync(playlistPath, "utf8");
+            const text = readFileSync2(playlistPath, "utf8");
             if (text.includes("#EXTINF")) {
               resolve({ ok: true });
               return;
@@ -2523,8 +2787,8 @@ function createStreamManager({
   }
   async function launch(startedBy, channel, url, mode) {
     const id = randomBytes2(16).toString("hex");
-    const dir = join2(tmpDir, id);
-    mkdirSync(dir, { recursive: true, mode: 448 });
+    const dir = join3(tmpDir, id);
+    mkdirSync2(dir, { recursive: true, mode: 448 });
     const args = buildFfmpegArgs(url, dir, mode);
     const proc = spawnImpl(ffmpegBin, args, { stdio: ["ignore", "ignore", "pipe"] });
     const session = {
@@ -2618,13 +2882,13 @@ function createStreamManager({
         return;
       }
       s.lastAccess = now();
-      const full = join2(s.dir, filename);
-      if (!existsSync2(full)) {
+      const full = join3(s.dir, filename);
+      if (!existsSync3(full)) {
         res.writeHead(404, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "not ready" }));
         return;
       }
-      const st = statSync(full);
+      const st = statSync2(full);
       const contentType = filename.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t";
       res.writeHead(200, {
         "Content-Type": contentType,
@@ -2682,15 +2946,16 @@ function reply(res, status, data) {
 async function startStreamServer({
   port = Number(process.env.EYES_STREAM_PORT || 8091),
   host = process.env.EYES_STREAM_HOST || "0.0.0.0",
-  dataDir = process.env.EYES_STREAM_DATA || join3(tmpdir(), "eyes-stream-data"),
-  tmpDir = process.env.EYES_STREAM_TMP || join3(tmpdir(), "eyes-hls"),
+  dataDir = process.env.EYES_STREAM_DATA || join4(tmpdir(), "eyes-stream-data"),
+  tmpDir = process.env.EYES_STREAM_TMP || join4(tmpdir(), "eyes-hls"),
   fetchImpl = fetch,
   streamOptions = {},
   log = (line) => console.log(`[eyes-stream] ${line}`)
 } = {}) {
-  mkdirSync2(dataDir, { recursive: true, mode: 448 });
-  mkdirSync2(tmpDir, { recursive: true, mode: 448 });
+  mkdirSync3(dataDir, { recursive: true, mode: 448 });
+  mkdirSync3(tmpDir, { recursive: true, mode: 448 });
   const catalog = createCatalogStore({ dataDir, fetchImpl });
+  const guide = createGuideStore({ dataDir, fetchImpl, log });
   const manager = createStreamManager({
     tmpDir,
     getMaxStreams: () => catalog.getMaxStreams(),
@@ -2740,7 +3005,9 @@ async function startStreamServer({
         "/stream/channels",
         "/stream/start",
         "/stream/stop",
-        "/stream/m3u-fetch"
+        "/stream/m3u-fetch",
+        "/stream/guide",
+        "/stream/logo"
       ].includes(path);
       if (!isGet && !isPost) {
         reply(res, 404, { error: "not found" });
@@ -2832,6 +3099,26 @@ async function startStreamServer({
       if (path === "/stream/stop") {
         manager.stopSession(input.sessionId ? String(input.sessionId) : "");
         reply(res, 200, { ok: true, active: manager.getActive() });
+        return;
+      }
+      if (path === "/stream/guide") {
+        if (catalog.isConfigured() && catalog.publicStatus().channelCount === 0) await catalog.refresh();
+        const ready = guide.ensure(catalog);
+        await Promise.race([ready, new Promise((r) => setTimeout(r, 8e3))]);
+        const ids = Array.isArray(input.ids) ? new Set(input.ids.map(String).slice(0, 200)) : null;
+        const list = catalog.allChannels().filter((c) => !ids || ids.has(c.id));
+        reply(res, 200, guide.guideFor(list));
+        return;
+      }
+      if (path === "/stream/logo") {
+        const entry = catalog.lookupStream(String(input.channelId || ""));
+        const got = entry ? await guide.logo({ logo: catalog.logoFor(String(input.channelId || "")) }) : null;
+        if (!got) {
+          reply(res, 404, { error: "no logo" });
+          return;
+        }
+        res.writeHead(200, { "Content-Type": got.type, "Cache-Control": "private, max-age=86400", "Content-Length": got.buf.length });
+        res.end(got.buf);
         return;
       }
       if (path === "/stream/m3u-fetch") {

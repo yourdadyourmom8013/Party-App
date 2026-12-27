@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.8.4"
+version: "3.1.0"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,22 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 3.1.0 (Live TV game guide):
+  - Live TV / Sports now shows Lumen-style channel cards with big tap-to-watch posters.
+  - Each card shows what is on now and what is on next with start times in Eastern Time (ET), a LIVE badge when a programme is on now, and a Starting soon badge when the next one starts within 30 minutes.
+  - Team names are split out for matchups (e.g. "Clemson vs Kentucky"), with channel logos served through your Umbrel and clean initials badges whenever a logo is missing or cannot load.
+  - Tap any card to pick Watch alone, Watch with friend, or Save for later.
+  - If your provider has no TV guide available, every channel still appears as a tap-to-watch card with a plain note.
+  - Together mode stays unchanged and protected; Audience mode stays removed. Provider links and credentials never leave your Umbrel.
+
+  Version 3.0.0 (Simpler app, Together mode first):
+  - Audience mode is removed: the crowds, crowd cam, face scan, face styles A/B/C, cartoon crowd, crowd close-ups, name badges, crowd venues and crowd sound are gone, along with their settings.
+  - Together mode stays and is the heart of the app: you and your friend cut out of your camera backgrounds and placed in a scene, on your phones.
+  - Same scene for both: in Together mode, when one of you picks a background, the other phone switches to it and shows a small note like "Matt picked Campfire". Either of you can change it.
+  - Reactions: tap 🎉 🔥 😂 ❤️ to burst it around your cut-out on both screens, or Cheer to make your cut-out jump.
+  - Photo booth: one tap takes a picture of you both in the scene. Preview it, send it to the chat, or save it.
+  - Simpler screens from the cleanup: Find a show, Live TV, Saved and History live in the menu; Disappearing messages and TV mode live in Settings; key backup, home relay and the video call helper are under Settings > Advanced.
+
   Version 2.8.4 (Crowd sound timing and face scan in the crowd):
   - Fixed: the audience crowd sound could start as soon as you opened Find a show, or play on the Chat screen, when Audience mode had been left on. Crowd sound now fades in only once a crowd is chosen and the crowd is showing on screen, for both the concert crowd and the Sports stadium crowd.
   - Crowd sound stops when you leave the crowd view (Chat tab, Find a show, Settings, Audience off, Join the crowd off, End watch) and when Boy Band goes to the background. It comes back when the crowd is showing again. Switching crowds changes the sound cleanly, without two crowds playing at once.

@@ -1,8 +1,8 @@
 /* Generated. Caches the app pages only — not YouTube, not Rumble, not relays, not messages.
    Also shows notifications. A push only says "message", "video" or "call" and who it is from;
    the name comes from this phone, and message text is never in a notification. */
-const CACHE = "eyes-shell-2.8.4-ac6e298f744e";
-const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-oTa-AgfE.css","./assets/index-DNiOwa8-.js","./assets/vision_bundle-BNDHIB94.js"];
+const CACHE = "eyes-shell-3.1.0-4427f07ac9a9";
+const SHELL = ["./","./index.html","./manifest.webmanifest","./favicon.svg","./icons/icon-180.png","./icons/icon-192.png","./icons/icon-512.png","./assets/index-Xcum9t3e.css","./assets/index-DYy7Jcf8.js","./assets/vision_bundle-BNDHIB94.js"];
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
