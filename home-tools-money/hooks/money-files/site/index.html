@@ -26,12 +26,23 @@
     <p class="pick-note">This phone will remember. You can change it later with the small link in the corner.</p>
   </section>
 
+  <section id="home" class="pick home" hidden>
+    <div class="pick-icon" aria-hidden="true">💰</div>
+    <h1>Family Money</h1>
+    <p class="pick-sub" id="homeHi">Hi!</p>
+    <a class="big dash" id="dashBtn" href="dashboard/katie">📊 My Dashboard<span class="big-sub">See your pictures and progress</span></a>
+    <button class="big secondary" id="homeSetup" type="button">📝 Setup questions</button>
+    <button class="big secondary" id="homeLog" type="button">🧾 Log spending</button>
+    <button class="corner home-notyou" id="homeNotYou" type="button">Not you?</button>
+  </section>
+
   <section id="chat" class="chat" hidden>
     <header class="top">
       <div class="top-row">
         <div class="avatar" id="avatar" aria-hidden="true">💰</div>
         <div class="title"><div class="title-name">Family Money</div><div class="title-who" id="titleWho"></div></div>
         <button class="corner settings-link" id="openSettings" aria-label="Settings and Helper">⚙️</button>
+        <button class="corner back home-link" id="backHome">‹ Home</button>
         <button class="corner" id="switchWho">Not you?</button>
       </div>
       <div class="progress" id="progressBox">

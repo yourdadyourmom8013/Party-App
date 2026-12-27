@@ -142,3 +142,14 @@ button, input { font: inherit; }
 #helperCopy { margin-top: 10px; }
 .report-text { width: 100%; font-size: 16px; margin-top: 8px; background: var(--bg2); color: var(--text); border: 1px solid var(--border); border-radius: 10px; }
 .bubble.queued { opacity: .75; border: 2px dashed var(--me); background: transparent; color: var(--text); }
+
+/* 0.3.0: Home screen with My Dashboard */
+.home { gap: 16px; }
+.big.dash { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 120px;
+  text-decoration: none; color: #fff; background: #1d7a4f; }
+.big.dash.katie { background: #1d5fc2; }
+.big.dash.justin { background: #c2570a; }
+.big-sub { display: block; font-size: 17px; font-weight: 500; margin-top: 4px; opacity: .92; }
+.big.secondary { min-height: 68px; font-size: 22px; background: var(--card); color: var(--text); border: 2px solid var(--border); }
+.home-notyou { font-size: 17px; }
+.home-link { text-decoration: none; color: var(--me); font-size: 18px; }

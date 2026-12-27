@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Family Money 0.2.0 - a tiny no-AI texting-style page for the family finance wizard.
+"""Family Money 0.3.0 - a tiny no-AI texting-style page for the family finance wizard.
 
 Python standard library only. Makes no network calls of its own.
 Every change to the Finance files goes through the Finance folder's own wizard.py
 (subprocess), so the wizard's logic, privacy rules and dashboard refresh stay in one place.
+0.3.0 adds "My Dashboard": each phone's remembered person gets one big button that opens
+their own visual dashboard (dashboard_katie.html or dashboard_justin.html) inline, with a Back bar.
+Only those two fixed file names are ever served from the Finance folder.
+
 Undo puts back an exact byte-for-byte copy of the Finance files taken just before the last
 change, and only if nothing else has changed them since.
 """
@@ -24,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import helper as helper_mod
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 FINANCE_DIR = Path(os.environ.get("FINANCE_DIR", "/finance")).resolve()
 STATE_DIR = Path(os.environ.get("STATE_DIR", "/data")).resolve()
 SITE_DIR = Path(os.environ.get("SITE_DIR", str(Path(__file__).resolve().parent / "site"))).resolve()
@@ -718,6 +722,120 @@ def do_undo(who):
     return {"undone": True, "message": "Undone. It's back to how it was before."}
 
 
+
+# ---------------------------------------------------------------- 0.3.0 My Dashboard
+# Fixed allowlist: the URL part -> (person, file name). Nothing else from /finance is ever served.
+DASHBOARDS = {
+    "katie": ("Katie", "dashboard_katie.html"),
+    "justin": ("Justin", "dashboard_justin.html"),
+}
+DASH_MAX_BYTES = 5 * 1024 * 1024
+REFRESH_LOCK = threading.Lock()
+LAST_REFRESH = {"at": 0.0, "ok": None}
+REFRESH_MIN_GAP = 20.0  # seconds; opening both dashboards back to back runs payoff.py once
+
+
+def refresh_dashboards(force=False):
+    """Rebuild dashboard*.html with the Finance folder's own payoff.py. Returns True/False, or None if skipped.
+    payoff.py only reads the CSVs (it rewrites the three dashboard files). If it fails, the last saved
+    dashboard is still shown. Never raises."""
+    with REFRESH_LOCK:
+        now = time.time()
+        if not force and LAST_REFRESH["ok"] is not None and now - LAST_REFRESH["at"] < REFRESH_MIN_GAP:
+            return LAST_REFRESH["ok"]
+        script = FINANCE_DIR / "payoff.py"
+        ok = False
+        if script.is_file() and not script.is_symlink() and os.access(FINANCE_DIR, os.W_OK):
+            try:
+                with LOCK:
+                    code, _out = HELPER.run_script(script, ["--dashboard"], cwd=FINANCE_DIR, env=child_env(), timeout=60)
+                    ok = code == 0
+                    try:
+                        HELPER.note_our_write(finance_fingerprint())
+                    except Exception:
+                        pass
+            except Exception as e:
+                sys.stderr.write("dashboard refresh error: %r\n" % (e,))
+                ok = False
+        LAST_REFRESH["at"] = time.time()
+        LAST_REFRESH["ok"] = ok
+        return ok
+
+
+def read_dashboard(name):
+    """Read one allowlisted dashboard file. Refuses symlinks and anything outside the Finance folder."""
+    if name not in {v[1] for v in DASHBOARDS.values()}:
+        return None
+    p = FINANCE_DIR / name
+    try:
+        if p.is_symlink() or not p.is_file():
+            return None
+        if p.resolve().parent != FINANCE_DIR:
+            return None
+        if p.stat().st_size > DASH_MAX_BYTES:
+            return None
+        return p.read_bytes()
+    except OSError:
+        return None
+
+
+def _bar(who_label, note=""):
+    color = "#1d5fc2" if who_label == "Katie" else "#c2570a"
+    note_html = ('<span class="fm-note">' + note + "</span>") if note else ""
+    return (
+        '<div class="fm-bar" style="background:' + color + '">' 
+        '<a class="fm-back" href="../">&#8249; Back</a>'
+        '<span class="fm-title">' + "My Dashboard</span>"
+        '<a class="fm-refresh" href="?refresh=1" aria-label="Refresh numbers">&#8635; Refresh</a>'
+        "</div>" + ('<div class="fm-note-row">' + note_html + "</div>" if note_html else "")
+    )
+
+
+BAR_CSS = (
+    "<style>.fm-bar{position:sticky;top:0;z-index:99;display:flex;align-items:center;gap:8px;"
+    "padding:calc(env(safe-area-inset-top, 0px) + 8px) 10px 8px;color:#fff;"
+    "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;}"
+    ".fm-bar a{color:#fff;text-decoration:none;font-weight:700;font-size:19px;min-height:44px;"
+    "display:inline-flex;align-items:center;padding:0 10px;border-radius:14px;background:rgba(255,255,255,.18);white-space:nowrap;flex:none;}"
+    ".fm-title{flex:1;min-width:0;text-align:center;font-weight:700;font-size:18px;white-space:nowrap;overflow:hidden;}"
+    ".fm-note-row{background:#fff1d6;color:#7a4200;font:600 16px -apple-system,BlinkMacSystemFont,sans-serif;"
+    "padding:8px 12px;text-align:center;}</style>"
+)
+
+
+def dashboard_page(key, force=False):
+    who_label, fname = DASHBOARDS[key]
+    refreshed = refresh_dashboards(force=force)
+    data = read_dashboard(fname)
+    if data is None:
+        body = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">"
+                "<title>My Dashboard</title>" + BAR_CSS + "</head><body style=\"margin:0;font-family:-apple-system,sans-serif\">"
+                + _bar(who_label) +
+                "<div style=\"padding:28px 20px;font-size:21px;line-height:1.4;text-align:center\">"
+                "<p>&#128202;</p><p>Your dashboard isn't ready yet.</p>"
+                "<p style=\"font-size:18px;color:#555\">Tap Refresh to try again. If it still doesn't show, tell Justin.</p>"
+                "</div></body></html>")
+        return 404, body
+    text = data.decode("utf-8", errors="replace")
+    note = "" if refreshed else "Showing the last saved numbers. Tap Refresh to try again."
+    bar = BAR_CSS + _bar(who_label, note)
+    low = text.lower()
+    i = low.find("<body")
+    if i != -1:
+        j = text.find(">", i)
+        text = text[:j + 1] + bar + text[j + 1:] if j != -1 else bar + text
+    else:
+        text = bar + text
+    if "</head>" in low:
+        k = low.find("</head>")
+        text = text[:k] + '<meta name="apple-mobile-web-app-capable" content="yes">' + text[k:]
+    return 200, text
+
+
+DASH_CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
+            "script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+
 # ---------------------------------------------------------------- HTTP
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -756,6 +874,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def send_dashboard(self, code, html):
+        body = html.encode("utf-8") if isinstance(html, str) else html
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Disposition", "inline")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", DASH_CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     def json(self, code, obj):
         self.send(code, json.dumps(obj), "application/json; charset=utf-8")
 
@@ -772,6 +904,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(404, "Not found", "text/plain")
             cache = "no-cache" if name.endswith((".html", ".js", ".webmanifest", ".css")) else "max-age=86400"
             return self.send(200, p.read_bytes(), ctype, cache)
+        if path.startswith("/dashboard/"):
+            key = path[len("/dashboard/"):]
+            if key not in DASHBOARDS:
+                return self.send(404, "Not found", "text/plain")
+            try:
+                force = (parse_qs(u.query).get("refresh") or [""])[0] == "1"
+                code, html = dashboard_page(key, force=force)
+            except Exception as e:
+                sys.stderr.write("dashboard error: %r\n" % (e,))
+                code, html = 500, "<p>The dashboard couldn't be opened. Tap Back and try again.</p>"
+            return self.send_dashboard(code, html)
         if path == "/api/helper":
             try:
                 with LOCK:

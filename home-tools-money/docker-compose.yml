@@ -1,6 +1,6 @@
 version: "3.7"
 
-# Family Money 0.2.0. A tiny no-AI texting-style page for the family finance setup
+# Family Money 0.3.0. A tiny no-AI texting-style page for the family finance setup
 # questions and spending log. The program and pages live in hooks/money-files so the
 # Umbrel Update button refreshes them.
 

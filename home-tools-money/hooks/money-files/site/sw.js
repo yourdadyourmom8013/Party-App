@@ -1,5 +1,5 @@
 // Family Money: network-first for the page shell so updates show right away; never caches answers.
-const CACHE = "family-money-v0.2.0";
+const CACHE = "family-money-v0.3.0";
 const SHELL = ["./"];
 self.addEventListener("install", (e) => { self.skipWaiting(); });
 self.addEventListener("activate", (e) => { e.waitUntil(self.clients.claim()); });

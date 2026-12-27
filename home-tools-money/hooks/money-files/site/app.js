@@ -363,15 +363,28 @@
     render();
   }
 
+  function hideAll() {
+    $("pick").hidden = true; $("home").hidden = true; $("chat").hidden = true; $("settings").hidden = true;
+  }
+  var settingsFrom = "chat";
   function showPick() {
+    hideAll();
     $("pick").hidden = false;
-    $("chat").hidden = true;
+  }
+  function showHome() {
+    hideAll();
+    $("homeHi").textContent = "Hi, " + who + "!";
+    var d = $("dashBtn");
+    d.setAttribute("href", "dashboard/" + who.toLowerCase());
+    d.className = "big dash " + who.toLowerCase();
+    $("home").hidden = false;
   }
 
-  function startAs(w) {
+  function startAs(w, openChat) {
     who = w;
     store("fm.who", w);
-    $("pick").hidden = true;
+    hideAll();
+    if (!openChat) { showHome(); return; }
     $("chat").hidden = false;
     extra = [];
     keepPrivate = false;
@@ -388,6 +401,14 @@
     if (b) startAs(b.getAttribute("data-who"));
   });
   $("switchWho").addEventListener("click", function () { store("fm.who", null); who = null; st = null; showPick(); });
+  $("homeNotYou").addEventListener("click", function () { store("fm.who", null); who = null; st = null; showPick(); });
+  $("backHome").addEventListener("click", function () { if (who) showHome(); else showPick(); });
+  function openChatAs(nm) {
+    startAs(who, true);
+    refresh().then(function () { setMode(nm); });
+  }
+  $("homeSetup").addEventListener("click", function () { openChatAs("setup"); });
+  $("homeLog").addEventListener("click", function () { openChatAs("log"); });
   $("tabSetup").addEventListener("click", function () { setMode("setup"); });
   $("tabLog").addEventListener("click", function () { setMode("log"); });
   $("privateToggle").addEventListener("click", function () { keepPrivate = !keepPrivate; updatePrivate(); });
@@ -445,7 +466,7 @@
   }
   function helperReport() {
     var lines = [];
-    lines.push("Family Money helper report, version " + ((serverHelper && serverHelper.version) || "0.2.0"));
+    lines.push("Family Money helper report, version " + ((serverHelper && serverHelper.version) || "0.3.0"));
     lines.push("Made: " + new Date().toLocaleString());
     var cs = combinedStatus();
     lines.push("Helper status: " + (serverHelper && serverHelper.error && cs !== "needs-you" ? "Can't check your Umbrel right now" : STATUS_TEXT[cs]));
@@ -483,7 +504,7 @@
     if (!items.length) li.appendChild(el("li", null, "Nothing has gone wrong recently."));
     items.forEach(function (i) { li.appendChild(el("li", null, when(i.at) + " — " + i.text + (i.count > 1 ? " (×" + i.count + ")" : ""))); });
     $("helperNote").textContent = helperNote;
-    $("aboutVersion").textContent = "Family Money version " + ((serverHelper && serverHelper.version) || "0.2.0");
+    $("aboutVersion").textContent = "Family Money version " + ((serverHelper && serverHelper.version) || "0.3.0");
   }
   function loadHelper() {
     return api("api/helper", null, 15000).then(function (h) { serverHelper = h; setConn("ok"); }, function (e) {
@@ -492,7 +513,9 @@
     }).then(paintHelper);
   }
   function openSettings() {
-    $("pick").hidden = true; $("chat").hidden = true; $("settings").hidden = false;
+    settingsFrom = $("home").hidden ? "chat" : "home";
+    hideAll();
+    $("settings").hidden = false;
     helperNote = "";
     $("helperReportText").hidden = true;
     paintHelper();
@@ -500,7 +523,8 @@
   }
   function closeSettings() {
     $("settings").hidden = true;
-    if (who) { $("chat").hidden = false; if (!busy) refresh(true); } else { $("pick").hidden = false; }
+    if (who && settingsFrom === "home") { showHome(); }
+    else if (who) { $("chat").hidden = false; if (!busy) refresh(true); } else { $("pick").hidden = false; }
   }
   $("openSettings").addEventListener("click", openSettings);
   $("closeSettings").addEventListener("click", closeSettings);
@@ -530,5 +554,9 @@
   }
 
   var remembered = load("fm.who");
-  if (remembered === "Justin" || remembered === "Katie") startAs(remembered); else showPick();
+  if (remembered === "Justin" || remembered === "Katie") startAs(remembered, false); else showPick();
+  // Coming back from the dashboard with the Back button (including iPhone's back-forward cache).
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted && who && !$("home").hidden) showHome();
+  });
 })();
