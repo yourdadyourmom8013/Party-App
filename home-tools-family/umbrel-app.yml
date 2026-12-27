@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.14.0"
+version: "0.15.0"
 tagline: Private family chat, calendar with to-dos, notes and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,11 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.15.0: chat GIFs load more reliably. GIFs start loading right away, even ones above the visible part of the
+  chat, and a GIF that is still loading shows "Loading GIF…" instead of a blank box. If a GIF fails to load it
+  tries again quietly, without the "Part of Family didn't load" bar. GIFs no longer reload when the chat
+  refreshes. Nothing in your data changes.
+
   0.14.0: holiday help icons. On a holiday look the small i buttons become a matching icon that still has a tiny i,
   such as a Christmas tree, a badge with the new year, or a pastel Easter bunny. Classic and Dark keep the plain i.
   On Today, the help button now sits right beside Open. Chat bubbles take the holiday colours, and Classic and Dark

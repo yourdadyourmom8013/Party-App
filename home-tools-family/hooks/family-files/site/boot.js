@@ -1,4 +1,4 @@
-/* Family boot guard (0.14.0). Loaded before the app. Plain JavaScript, no outside code.
+/* Family boot guard (0.15.0). Loaded before the app. Plain JavaScript, no outside code.
    1) If something goes wrong (a script error, or the app never starts) it shows a bar with a Reload button, so the
       screen is never just blank.
    2) If the page on the phone is from a different version than the app code (an old copy kept by the phone), it
@@ -6,7 +6,7 @@
    Reload = forget the saved copies of the app's own files (never your family data) and load fresh. */
 (function () {
   'use strict';
-  var WANT = '0.14.0';
+  var WANT = '0.15.0';
   var meta = document.querySelector('meta[name=family-version]');
   var pageVersion = meta ? meta.getAttribute('content') : null;
   var LS = window.localStorage;
@@ -43,6 +43,8 @@
   if (rb) rb.addEventListener('click', function () { if (navigator.onLine === false) location.reload(); else wipeAndReload(); });
 
   window.addEventListener('error', function (e) {
+    // 0.15.0: a chat picture or GIF that fails to load is retried quietly by the chat; it is not a broken app.
+    if (e && e.target && e.target !== window && e.target.tagName === 'IMG' && e.target.getAttribute && e.target.getAttribute('data-chatimg') === '1') return;
     if (e && e.target && e.target !== window) fatal('Part of Family didn\u2019t load.');
     else fatal('Something went wrong.');
   }, true);
