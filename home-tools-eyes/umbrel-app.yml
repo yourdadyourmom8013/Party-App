@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "2.8.2"
+version: "2.8.4"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,15 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 2.8.4 (Crowd sound timing and face scan in the crowd):
+  - Fixed: the audience crowd sound could start as soon as you opened Find a show, or play on the Chat screen, when Audience mode had been left on. Crowd sound now fades in only once a crowd is chosen and the crowd is showing on screen, for both the concert crowd and the Sports stadium crowd.
+  - Crowd sound stops when you leave the crowd view (Chat tab, Find a show, Settings, Audience off, Join the crowd off, End watch) and when Boy Band goes to the background. It comes back when the crowd is showing again. Switching crowds changes the sound cleanly, without two crowds playing at once.
+  - Fixed: with B (Real me) or C (Cartoon me) chosen, the crowd could show your saved face scan as a round photo bubble, or the live camera, instead of your real face or cartoon. B now shows your real face cut out and seated in the real crowd, and C shows your cartoon.
+  - Cartoon me now sits in a drawn cartoon crowd, with a cartoon concert audience and cartoon stadium stands in the same comic style.
+  - The "You", "You - Smiling" and "You - Cheering!" labels are gone. Smiles, cheers and yells now show on the face itself, with arms up and bouncing on a cheer.
+  - FaceTime box (A): softer feathered edges, steadier motion, and colours matched to the crowd.
+  - Includes everything from 2.8.2 and 2.8.0.
+
   Version 2.8.2 (Chat fixes):
   - Fixed: opening Boy Band from a notification could show the chat about 3 messages up from the newest one. The chat now goes to the newest message when you come back, including after pictures finish loading or missed messages arrive, unless you had scrolled up to read older messages.
   - Fixed: pictures in the chat could blink when the chat updated. Pictures now stay in place.
