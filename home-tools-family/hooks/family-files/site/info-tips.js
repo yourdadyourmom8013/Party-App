@@ -189,7 +189,7 @@
 
   function scan() {
     if (!enabled()) {
-      var rows = document.querySelectorAll('.composerhelps'); for (var r = 0; r < rows.length; r++) rows[r].parentNode.removeChild(rows[r]);
+      var rows = document.querySelectorAll('.composerhelps, .gedithelp'); for (var r = 0; r < rows.length; r++) rows[r].parentNode.removeChild(rows[r]);
       var olds = document.querySelectorAll('.infotip');
       for (var i = 0; i < olds.length; i++) olds[i].parentNode.removeChild(olds[i]);
       close();
@@ -197,12 +197,16 @@
       syncToggle();
       return;
     }
-    var nodes = document.querySelectorAll('button, h2, label, p, span');
+    var nodes = document.querySelectorAll('button, h2, label, p, span, #additem');   /* 0.17.0: #additem for the grocery edit help */
     for (var n = 0; n < nodes.length; n++) {
       var el = nodes[n];
       if (el.classList && el.classList.contains('infotip')) continue;
       var tx = textOf(el);
       if (el.id === 'expbtn') placeAfter(el, 'disappearing');
+      else if (el.id === 'editmsg') placeAfter(el, 'editmsg');
+      else if (el.id === 'gedittitle') placeAfter(el, 'editgroc');
+      else if (el.id === 'additem' && el.parentNode) placeGroceryTip(el);
+      else if (tx === 'Send read receipts' && el.tagName === 'SPAN') placeAfter(el.parentNode, 'seen');
       else if (el.id === 'gifbtn') placeComposerTip(el, 'gif');
       else if (el.id === 'photo') placeComposerTip(el, 'camera');
       else if (el.id === 'addtodo') placeAfter(el, 'todos');
@@ -225,6 +229,19 @@
     mountToggle();
     syncToggle();
     refreshYear();
+  }
+
+  // 0.17.0: one help button for editing groceries, right under the "Add ..." box on the Groceries tab
+  function placeGroceryTip(add) {
+    var form = add.parentNode;
+    if (!texts().editgroc || !form.parentNode) return;
+    var nx = form.nextElementSibling;
+    if (nx && nx.classList && nx.classList.contains('gedithelp')) return;
+    var line = document.createElement('p');
+    line.className = 'small gedithelp';
+    line.appendChild(document.createTextNode('Tap Edit next to an item to change it. '));
+    line.appendChild(button('editgroc'));
+    form.insertAdjacentElement('afterend', line);
   }
 
   function ensureDialog() {

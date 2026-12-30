@@ -112,6 +112,24 @@
       what: 'You can paste one or more photos into the Write part of a note. They are added like photos added with + Add photo.',
       how: ['Copy a photo.', 'In the note, tap in Write, press and hold, and tap Paste.', 'Tap Save to keep them with the note.'],
       know: 'Pasting ordinary text still works as usual. Photos follow who can see the note.'
+    },
+    seen: {
+      title: 'Read receipts (Seen by)',
+      what: 'Shows who has seen an item across Chat, Calendar events, To-dos, Notes, and Groceries.',
+      how: ['Look for "Seen by" with small initials under a message, note, calendar item, or grocery item.', 'Tap "Seen by" to see exact times and who has not seen it yet.'],
+      know: 'Private items only ever list people who are allowed to see them. You can turn off sending your own receipts under Me.'
+    },
+    editgroc: {
+      title: 'Editing a grocery item',
+      what: 'You can fix or change the name of something on the grocery list, for example change "milk" to "oat milk".',
+      how: ['Open Groceries and tap Edit next to the item (or press and hold the item and tap Edit).', 'Change the name, then tap Save. Tap Cancel to leave it as it was.'],
+      know: 'Everyone in the family sees the change. Ticking the box still checks the item off, and reactions and "Seen by" stay with the item.'
+    },
+    editmsg: {
+      title: 'Editing a sent message',
+      what: 'You can fix a typo or update your own message after sending it.',
+      how: ['Press and hold your own message, or tap the three dots next to it.', 'Tap Edit, change the text, and tap Save.'],
+      know: 'Everyone in that chat sees the updated text with a small "edited" tag. You can only edit your own messages.'
     }
   };
 })();

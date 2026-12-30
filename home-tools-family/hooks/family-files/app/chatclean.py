@@ -197,6 +197,8 @@ def sweep_item_reactions(conn):
         conn.execute("DELETE FROM sent_alerts WHERE kind = 'ireact' AND item_id IN "
                      "(SELECT kind || ':' || item_id FROM item_reactions WHERE " + where + ")")
     n = conn.execute("DELETE FROM item_reactions WHERE " + where).rowcount
+    if "item_read_receipts" in have:
+        conn.execute("DELETE FROM item_read_receipts WHERE " + where)
     conn.commit()
     if n:
         checkpoint(conn)

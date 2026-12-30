@@ -666,7 +666,8 @@ class Handler(BaseHTTPRequestHandler):
         return [{"seq": r[0], "id": r[1], "user_id": r[2], "name": r[3] or "Someone", "body": r[4],
                  "image": (f"/api/images/{r[5]}.jpg" if r[5] else None), "w": r[6], "h": r[7], "created": r[8],
                  "sys": bool(r[9]), "gif": (len(r) > 10 and r[10] == "gif"),
-                 "written": (r[11] if len(r) > 11 and r[11] is not None else r[8]), "received": r[8]}
+                 "written": (r[11] if len(r) > 11 and r[11] is not None else r[8]), "received": r[8],
+                 "edited_at": (r[12] if len(r) > 12 and r[12] is not None else None)}
                 for r in rows]
 
     # ---- 0.8.0: the time a message was written on the phone, sent by the phone as "written" (epoch seconds).
@@ -702,7 +703,7 @@ class Handler(BaseHTTPRequestHandler):
                                            (f"New private message from {sender}" if room else f"New message from {sender}"),
                                            "url": "/#chat", "tag": tag})
 
-    MSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind, m.written FROM messages m "
+    MSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind, m.written, m.edited_at FROM messages m "
                "LEFT JOIN users u ON u.id = m.user_id LEFT JOIN images i ON i.id = m.image_id ")
 
     # ---------------------------------------------------------------- delete for everyone / disappearing messages (0.4.0)
@@ -1008,12 +1009,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------------- grocery
     def grocery_items(self, conn):
-        rows = conn.execute("SELECT g.id, g.text, g.checked, ua.name, uc.name, g.created, g.checked_at FROM grocery g "
+        rows = conn.execute("SELECT g.id, g.text, g.checked, ua.name, uc.name, g.created, g.checked_at, g.added_by FROM grocery g "
                             "LEFT JOIN users ua ON ua.id = g.added_by LEFT JOIN users uc ON uc.id = g.checked_by "
                             "WHERE g.archived_at IS NULL ORDER BY g.checked, "
                             "CASE WHEN g.checked = 1 THEN -g.checked_at ELSE g.created END").fetchall()
         return [{"id": r[0], "text": r[1], "checked": bool(r[2]), "added_by": r[3], "checked_by": r[4],
-                 "created": r[5], "checked_at": r[6]} for r in rows]
+                 "created": r[5], "checked_at": r[6], "added_by_id": r[7]} for r in rows]
 
     def grocery_get(self):
         _, _, refresh = self.session()
@@ -1025,6 +1026,8 @@ class Handler(BaseHTTPRequestHandler):
         for i in items:
             if i["id"] in rx:
                 i["rx"] = rx[i["id"]]
+        with DB_LOCK:
+            self.attach_seen(conn, "grocery", items, creator_key="added_by_id")
         return self.send(200, {"items": items, "rev": REV[0]}, refresh)
 
     def grocery_add(self):
@@ -1074,6 +1077,31 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "no-such-item")
         bump()
         return self.send(200, {"ok": True})
+
+    def grocery_edit(self):
+        """0.17.0: rename a grocery item. Anyone signed in may edit any item on the shared list (same as check-off).
+        Keeps the item's id, so its reactions and "Seen by" stay with it. Nothing is deleted."""
+        self.session()
+        data = self.read_json(4096)
+        gid = str(data.get("id") or "")
+        text = re.sub(r"\s+", " ", str(data.get("text") or "")).strip()[:120]
+        if not text:
+            raise HttpError(400, "empty-item")
+        conn = self.conn()
+        with DB_LOCK:
+            row = conn.execute("SELECT text FROM grocery WHERE id = ? AND archived_at IS NULL", (gid,)).fetchone()
+            if not row:
+                raise HttpError(404, "no-such-item")
+            if row[0] == text:
+                return self.send(200, {"ok": True, "id": gid, "text": text, "unchanged": True})
+            dup = conn.execute("SELECT id FROM grocery WHERE lower(text) = lower(?) AND checked = 0 AND archived_at IS NULL AND id != ?",
+                               (text, gid)).fetchone()
+            if dup:
+                raise HttpError(409, "already-on-list")
+            conn.execute("UPDATE grocery SET text = ?, updated = ? WHERE id = ?", (text, c.now(), gid))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True, "id": gid, "text": text})
 
     def grocery_clear(self):
         self.session()
@@ -1154,6 +1182,7 @@ class Handler(BaseHTTPRequestHandler):
             for e in evs:
                 if e["id"] in rx:
                     e["rx"] = rx[e["id"]]
+            self.attach_seen(conn, "event", evs)
         return self.send(200, {"events": evs, "from": start, "to": end, "today": today_et(), "rev": REV[0]}, refresh)
 
     def seen_event(self, conn, eid, user):
@@ -1831,6 +1860,7 @@ class Handler(BaseHTTPRequestHandler):
             for x in todos_out:
                 if x["id"] in rx:
                     x["rx"] = rx[x["id"]]
+            self.attach_seen(conn, "todo", todos_out)
         return self.send(200, {"todos": todos_out, "today": today_et(), "rev": REV[0]}, refresh)
 
     def own_todo(self, conn, tid, user):
@@ -2140,6 +2170,7 @@ class Handler(BaseHTTPRequestHandler):
                 (uarg,)).fetchall()
             rx = self.item_reacts(conn, "note")
             all_notes = self.note_rows(conn, all_rows, names, rx)
+            self.attach_seen(conn, "note", all_notes)
             fcounts = {}
             for n in all_notes:
                 if n["folder_id"]:
@@ -2358,6 +2389,85 @@ class Handler(BaseHTTPRequestHandler):
             out.setdefault(iid, {}).setdefault(emo, []).append(uid)
         return out
 
+    def item_receipts(self, conn, kind):
+        out = {}
+        if "item_read_receipts" not in chatclean.tables(conn):
+            return out
+        for iid, uid, seen in conn.execute("SELECT item_id, user_id, seen FROM item_read_receipts WHERE kind = ? ORDER BY seen LIMIT 30000",
+                                           (kind,)).fetchall():
+            out.setdefault(iid, []).append([uid, seen])
+        return out
+
+    def attach_seen(self, conn, kind, items, creator_key="created_by"):
+        """Attach seen_by=[[user_id, seen_ts], ...] to each item, filtered to people allowed to see it (never creator)."""
+        if not items:
+            return
+        raw = self.item_receipts(conn, kind)
+        if not raw:
+            return
+        active = set(notify.active_ids(conn))
+        for it in items:
+            recs = raw.get(it["id"])
+            if not recs:
+                continue
+            creator = it.get(creator_key)
+            if kind == "grocery":
+                allowed = active
+            elif it.get("visible_to"):
+                allowed = set(it["visible_to"]) & active
+            else:
+                allowed = active
+            vis = [r for r in recs if r[0] in allowed and r[0] != creator]
+            if vis:
+                it["seen_by"] = vis
+
+    def item_seen(self):
+        """0.16.0: mark one or more visible items (event, todo, note, grocery, reminder) as seen on screen."""
+        user, sh, _ = self.session()
+        data = self.read_json(16384)
+        single = "items" not in data
+        if single:
+            raw_list = [{"kind": data.get("kind"), "id": data.get("id")}]
+        else:
+            raw_list = data.get("items")
+            if not isinstance(raw_list, list) or len(raw_list) > 50:
+                raise HttpError(400, "bad-request")
+        conn = self.conn()
+        if notify.is_hidden(sh):
+            return self.send(200, {"ok": True, "recorded": False})
+        with DB_LOCK:
+            if not notify.more_prefs(conn, user["id"])["receipts"]:
+                return self.send(200, {"ok": True, "recorded": False, "off": True})
+            now = c.now()
+            n = 0
+            for entry in raw_list:
+                if not isinstance(entry, dict):
+                    if single:
+                        raise HttpError(400, "bad-request")
+                    continue
+                kind = str(entry.get("kind") or "")
+                iid = str(entry.get("id") or "")
+                if kind not in self.ITEM_WORD or not ID_RE.match(iid):
+                    if single:
+                        raise HttpError(400 if kind not in self.ITEM_WORD else 404, "bad-kind" if kind not in self.ITEM_WORD else "no-such-item")
+                    continue
+                try:
+                    creator, _title, _aud = self.reactable_item(conn, kind, iid, user)
+                except HttpError:
+                    if single:
+                        raise
+                    continue
+                if creator == user["id"]:
+                    continue
+                n += conn.execute(
+                    "INSERT OR IGNORE INTO item_read_receipts (kind, item_id, user_id, seen) VALUES (?, ?, ?, ?)",
+                    (kind, iid, user["id"], now)).rowcount
+            if n > 0:
+                conn.commit()
+        if n > 0:
+            bump()
+        return self.send(200, {"ok": True, "recorded": True, "new": max(0, n)})
+
     def item_audience(self, conn, kind, iid):
         if kind == "event":
             v = conn.execute("SELECT visible_to FROM events WHERE id = ?", (iid,)).fetchone()
@@ -2498,7 +2608,7 @@ class Handler(BaseHTTPRequestHandler):
         bump()
         return self.send(200, {"ok": True, "room": room})
 
-    RMSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind, m.written FROM room_messages m "
+    RMSG_SQL = ("SELECT m.seq, m.id, m.user_id, u.name, m.body, m.image_id, i.width, i.height, m.created, m.sys, i.kind, m.written, m.edited_at FROM room_messages m "
                 "LEFT JOIN users u ON u.id = m.user_id LEFT JOIN images i ON i.id = m.image_id ")
 
     def room_msgs_get(self):
@@ -2585,10 +2695,39 @@ class Handler(BaseHTTPRequestHandler):
             reacts.setdefault(mid, {}).setdefault(emo, []).append(uid)
         receipts = {}
         for mid, uid, seen in conn.execute(f"SELECT rr.msg_id, rr.user_id, rr.seen FROM read_receipts rr JOIN {table} m ON m.id = rr.msg_id "
-                                           f"WHERE rr.chat_id = ? AND m.seq >= ? AND m.user_id = ? {extra}ORDER BY rr.seen LIMIT 5000",
-                                           (chat_id, rfrom, user["id"]) + args).fetchall():
+                                           f"WHERE rr.chat_id = ? AND m.seq >= ? AND rr.user_id != m.user_id {extra}ORDER BY rr.seen LIMIT 5000",
+                                           (chat_id, rfrom) + args).fetchall():
             receipts.setdefault(mid, []).append([uid, seen])
-        return {"rfrom": rfrom, "reacts": reacts, "receipts": receipts}
+        edits = {}
+        for mid, body, ed in conn.execute(f"SELECT m.id, m.body, m.edited_at FROM {table} m "
+                                          f"WHERE m.seq >= ? AND m.edited_at IS NOT NULL {extra}LIMIT 5000",
+                                          (rfrom,) + args).fetchall():
+            edits[mid] = [body, ed]
+        return {"rfrom": rfrom, "reacts": reacts, "receipts": receipts, "edits": edits}
+
+    def chat_edit(self):
+        """0.16.0: edit your own sent message in Family chat or a private chat. No history kept."""
+        user, _, _ = self.session()
+        data = self.read_json(32768)
+        mid = str(data.get("id") or "")
+        room = str(data.get("room") or "")
+        body = str(data.get("body") or "").replace("\r\n", "\n").strip()[:MAX_TEXT]
+        if not ID_RE.match(mid):
+            raise HttpError(404, "message-gone")
+        conn = self.conn()
+        with DB_LOCK:
+            _chat_id, table, author, image_id, sys_note, _old = self.chat_msg(conn, user, room, mid)
+            if sys_note:
+                raise HttpError(400, "bad-request")
+            if author != user["id"]:
+                raise HttpError(403, "not-yours")
+            if not body and not image_id:
+                raise HttpError(400, "empty-message")
+            now = c.now()
+            conn.execute(f"UPDATE {table} SET body = ?, edited_at = ? WHERE id = ?", (body, now, mid))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True, "id": mid, "body": body, "edited_at": now})
 
     def chat_react(self):
         """Add or take back one emoji reaction. One per person per emoji per message."""
@@ -2973,6 +3112,8 @@ class Handler(BaseHTTPRequestHandler):
             for x in todos:
                 if x["id"] in rxt:
                     x["rx"] = rxt[x["id"]]
+            self.attach_seen(conn, "event", events)
+            self.attach_seen(conn, "todo", todos)
             notes_n = conn.execute("SELECT COUNT(*) FROM notes n WHERE " + self.VISIBLE_NOTE, ("," + user["id"] + ",",)).fetchone()[0]
         open_items = [i for i in items if not i["checked"]]
         return self.send(200, {"greeting": f"{greet}, {user['name']}", "date_et": c.eastern_str(c.now()).rsplit(",", 1)[0],
@@ -3024,6 +3165,7 @@ ROUTES = {
     ("POST", "/api/staples/restock"): Handler.staples_restock,
     ("POST", "/api/grocery"): Handler.grocery_add,
     ("POST", "/api/grocery/check"): Handler.grocery_check,
+    ("POST", "/api/grocery/edit"): Handler.grocery_edit,   # 0.17.0
     ("POST", "/api/grocery/clear-checked"): Handler.grocery_clear,
     ("GET", "/api/family/members"): Handler.family_members,
     ("POST", "/api/family/code"): Handler.family_code,
@@ -3064,6 +3206,8 @@ ROUTES = {
     ("GET", "/api/caretaker/activity"): Handler.caretaker_activity,
     ("GET", "/api/family/activity"): Handler.caretaker_activity,
     ("POST", "/api/chat/delete"): Handler.chat_delete,
+    ("POST", "/api/chat/edit"): Handler.chat_edit,
+    ("POST", "/api/item/seen"): Handler.item_seen,
     ("POST", "/api/chat/expire"): Handler.chat_expire,
     ("POST", "/api/chat/react"): Handler.chat_react,
     ("POST", "/api/react"): Handler.item_react,

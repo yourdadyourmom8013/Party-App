@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.15.0"
+version: "0.17.0"
 tagline: Private family chat, calendar with to-dos, notes and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,97 +31,6 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  0.15.0: chat GIFs load more reliably. GIFs start loading right away, even ones above the visible part of the
-  chat, and a GIF that is still loading shows "Loading GIF…" instead of a blank box. If a GIF fails to load it
-  tries again quietly, without the "Part of Family didn't load" bar. GIFs no longer reload when the chat
-  refreshes. Nothing in your data changes.
-
-  0.14.0: holiday help icons. On a holiday look the small i buttons become a matching icon that still has a tiny i,
-  such as a Christmas tree, a badge with the new year, or a pastel Easter bunny. Classic and Dark keep the plain i.
-  On Today, the help button now sits right beside Open. Chat bubbles take the holiday colours, and Classic and Dark
-  stay the same. Pictures and GIFs now wait in a preview above the message box, where you can remove any of them or
-  add a caption, and nothing is sent until you tap Send. You can pick several photos at once. Me has a new switch,
-  "Hide message text on lock screen", saved for you on the Umbrel. When it is on, your notifications only say
-  "New message in Family". Nothing in your data changes.
-
-  0.13.0: small i buttons next to features explain what each one does and how to use it.
-  Turn them on or off under Me. They start on. Nothing in your data changes.
-
-  0.12.0: Groceries gets a Staples list. Tap "Opened the backup" to put a staple on the grocery list.
-  Notes gets shortcuts for a private Gift ideas note and a shared House info note. Calendar alerts add
-  1 week before and 1 month before. Nothing in your data is removed.
-
-  0.11.0: the chat message box grows as you type so every line shows (up to about 5 lines), and long note titles,
-  event and to-do names and grocery items wrap instead of being cut off. Tapping outside the box you are typing in
-  puts the keyboard away, and the screen goes back to full size when the keyboard closes or you come back to the app.
-  Look (under Me) now has Automatic, Classic, Dark, Christmas (the old Holiday look), New Year's, Valentine's Day,
-  St. Patrick's Day, Easter, Fourth of July, Halloween and Thanksgiving. Text boxes get a light tint of the chosen look.
-  Nothing in your data changes with this update.
-
-  0.10.0: in Notes, the checklist "+" button now adds a new checklist line right away, ready to type (before, it did
-  nothing unless something was already typed in the box next to it). You can also paste one or several photos into the
-  Write part of a note; they are added like photos added with "+ Add photo". Pasting text works as before.
-  New: a Look choice under Me, with big swatches for Classic (the usual look), Dark, and Holiday (red, green and gold
-  with faint snowflakes in the top bar). Each phone keeps its own choice.
-  Nothing in your data changes with this update.
-
-  0.9.0: Reminders moved into the Calendar as check-off to-dos (with dates, multi-day ranges, several dates,
-  repeats, due notifications, "remind again", "Who can see it" and reactions), and every existing reminder is
-  copied over automatically on first start while keeping the original reminders table untouched. The bottom
-  Reminders tab is replaced by Notes (built like iPhone Notes): free writing, checklists, photos, folders,
-  search, private or shared visibility, and emoji reactions on shared notes. A checked copy of the database is
-  saved before the update; nothing is removed by the update itself.
-
-  0.8.0: a calendar event can have up to 3 alerts (for example 1 day before, 1 hour before and 15 minutes before),
-  with "+ Add another reminder" and remove buttons. Existing events keep their one alert. Messages you write while your
-  phone can't reach the Umbrel (for example Tailscale off) stay on the phone marked "waiting to send", with the time you
-  wrote them, and send by themselves when the connection is back. They appear in the chat where they were written, with
-  that date and time, and a small "Arrived later" note. Chats show a day label when the day changes. A checked copy of
-  the database is saved before the update; nothing is removed by the update itself.
-
-  0.7.0: pick several days for an event or reminder (for example Dec 3, 9 and 17), a range of days (Dec 20 to 24),
-  or a mix of both, right on a calendar made for the phone. More ways to repeat: every day, every weekday, chosen
-  weekdays (Mon/Wed/Fri), every few days or weeks, every month on a date or on a position (the 2nd Tuesday, the last
-  Friday), and every year, ending never, on a date, or after a number of times. When you change or delete one date
-  of a repeat or of several dates, choose "Only this one" or "This and later ones". Alerts, "remind again", reactions,
-  "Who can see it" and the Today screen work on every date. A checked copy of the database is saved before the
-  update; nothing is removed by the update itself.
-
-  0.6.0: the same emoji reactions as chat (👍 ❤️ 😂 😮 😢 🙏) on calendar events, reminders and grocery items.
-  Press and hold an item (or right-click it) and pick an emoji; tap the same emoji again to take it back; tap a
-  reaction to see who reacted. Only people who can see an event or reminder can react to it or see its reactions.
-  The person who made the item is told, following the same "Reactions to my messages" choice on Me. Reactions on a
-  deleted event or reminder, or a cleared grocery item, are erased with it. A checked copy of the database is saved
-  before the update; nothing is removed by the update itself.
-
-  0.5.0: chat reactions (press and hold any message, or tap its three dots, and pick 👍 ❤️ 😂 😮 😢 🙏; tap a
-  reaction to see who; the author is told unless they turn it off under Me). GIFs: send a GIF from your phone and it
-  keeps moving, and a family GIF collection kept only on your Umbrel (the GIF button; nothing is searched on the
-  internet). Read receipts ("Seen by Katie" under your latest message; turn yours off under Me). Copy a message's
-  text from the press-and-hold menu, and paste text, pictures or GIFs into the message box. Deleted or expired
-  messages take their reactions and read receipts with them. A checked copy of the database is saved before the
-  update; nothing is removed by the update itself.
-  0.4.0: private chats (just you and the people you pick) and "Who can see it" on calendar events and reminders
-  (Everyone, or only the people you pick; others aren't told and don't see it on Today). Events can last more
-  than one day and can alert you before they start. Reminders can repeat (daily, weekly, monthly) and remind you
-  again until they're done. Grocery notifications: every item, one summary a day, or off. Choose each kind of
-  notification under Me. Chat: press and hold (or tap the three dots on) your own message to delete it for
-  everyone, and set a chat (family or private) to erase its messages after 1 day, 1 week or 1 month (off by
-  default); deleted messages and their pictures are really removed from the Umbrel. Admins get a plain-English
-  "What the caretaker did" list on the status page and, if they like, a notification when it restarts something
-  or finds a problem (Me > Caretaker alerts). A checked copy of the database is saved before the update; nothing
-  is removed by the update itself.
-  0.3.2: fixes a blank Calendar/Reminders screen that could appear right after an update (the phone kept an old
-  copy of the app's code). The app now always loads its newest code, shows a message with a Reload button instead
-  of a blank page, has a tidier Today screen, and shows its version under Me.
-  Your family data is not touched; the database does not change.
-  0.3.0: shared family calendar, reminders (personal or family, with who it's for), and phone notifications
-  for reminders, new chat messages and new calendar events (turn them on in Settings from the Home Screen
-  icon). No notifications pop up while you are using the app. A checked copy of the database is saved before
-  the update adds the new tables; nothing existing is changed.
-  Earlier, 0.2.0: family chat (text and pictures), shared grocery list, Today screen, sign-in with one-time codes
-  made on the owner page. The old public test board is retired (its notes are kept in the database).
-  Before changing anything, the app saves a checked copy of the database. The app's code now lives in
-  hooks/family-files so future updates deliver new code.
-submitter: Justin
-submission: https://github.com/yourdadyourmom8013/Party-App
+  0.17.0 lets you edit grocery list items: tap Edit next to an item, change its name, and tap Save. Everyone sees the change.
+  It also includes everything from 0.16.0: read receipts ("Seen by") across Chat, Calendar, Notes, Groceries, and Today,
+  smoother loading of chat pictures and GIFs, and editing your own sent chat messages.

@@ -197,6 +197,17 @@ CREATE TABLE IF NOT EXISTS note_images (
   created REAL NOT NULL, PRIMARY KEY (note_id, image_id));
 CREATE INDEX IF NOT EXISTS note_images_note ON note_images (note_id, pos)
 """,
+    # 0.16.0: read receipts across all categories (notes, calendar events, to-dos, groceries) and editing sent chat
+    # messages. Strictly ADD-ONLY: two nullable columns (messages.edited_at, room_messages.edited_at) and one new
+    # table (item_read_receipts). Rolling back to 0.15.0 (0.16.1) ignores them cleanly.
+    10: """
+ALTER TABLE messages ADD COLUMN edited_at REAL;
+ALTER TABLE room_messages ADD COLUMN edited_at REAL;
+CREATE TABLE IF NOT EXISTS item_read_receipts (
+  kind TEXT NOT NULL, item_id TEXT NOT NULL, user_id TEXT NOT NULL, seen REAL NOT NULL,
+  PRIMARY KEY (kind, item_id, user_id));
+CREATE INDEX IF NOT EXISTS item_read_receipts_item ON item_read_receipts (kind, item_id)
+""",
 }
 LATEST = max(MIGRATIONS)
 
