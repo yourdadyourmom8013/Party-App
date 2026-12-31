@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "3.1.0"
+version: "3.3.0"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,20 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 3.3.0 (More help buttons and safety cleanups):
+  - More small ⓘ help buttons: under each item in the ☰ menu (Settings, Find a show, Live TV / Sports, Saved for later, Watch history), under Photo, GIF, and File in the + sheet, next to the Together mode button, End watch, Listen together, and Big-screen mode.
+  - On a holiday color look (Christmas, New Year's, Valentine's Day, Easter, Fourth of July, Halloween, Thanksgiving), the ⓘ buttons become a small matching picture that still has a tiny i, like the Family app. Default, SC Gamecocks, and Clemson keep the plain ⓘ.
+  - The ⓘ buttons from 3.2.0 and the color themes are included. Settings > Look & help still turns the ⓘ buttons on or off.
+  - Safety cleanups: channel logo links are no longer sent to the phones (logos still show, served through the Umbrel); the Umbrel will not follow logo or guide links to other private addresses on your home network; big downloads are stopped at their size limit; SVG logos are no longer served; an unused route that could return a whole playlist was removed; a third-party license notices file is included.
+  - Together mode works the same as before.
+
+  Version 3.2.0 (Info buttons and color themes):
+  - Small ⓘ buttons are added. Tap one to see what that feature does and how to use it, in plain words. They sit next to the main features: photos and files, the menu and video calls, Watch and Together mode, Live TV and the game guide, Find a show, notifications, and the Settings sections.
+  - Turn the ⓘ buttons on or off in Settings > Look & help. They start on, and the choice is kept on each phone.
+  - Color themes are added, in Settings > Look & help: Default, SC Gamecocks (garnet and black), Clemson (orange and purple), and holiday looks for Christmas (red and green with gentle falling snow), New Year's, Valentine's Day, Easter, Fourth of July, Halloween, and Thanksgiving.
+  - Each phone picks its own colors. Text boxes are only slightly tinted, and text stays easy to read. If your phone is set to reduce motion, the snow stays still.
+  - Together mode and the Live TV game guide work the same as in 3.1.0.
+
   Version 3.1.0 (Live TV game guide):
   - Live TV / Sports now shows Lumen-style channel cards with big tap-to-watch posters.
   - Each card shows what is on now and what is on next with start times in Eastern Time (ET), a LIVE badge when a programme is on now, and a Starting soon badge when the next one starts within 30 minutes.

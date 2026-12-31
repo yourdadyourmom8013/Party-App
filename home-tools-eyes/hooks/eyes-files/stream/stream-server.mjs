@@ -6,7 +6,7 @@ import { join as join4 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/config.js
-var APP_VERSION = "3.1.0";
+var APP_VERSION = "3.3.0";
 
 // server/push-core.mjs
 import { createHash } from "node:crypto";
@@ -1937,6 +1937,138 @@ import { existsSync as existsSync2, mkdirSync, statSync, readFileSync, writeFile
 import { join as join2 } from "node:path";
 import { createHash as createHash2 } from "node:crypto";
 import { gunzipSync } from "node:zlib";
+
+// server/safe-fetch.mjs
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+var MAX_REDIRECTS = 5;
+function v4Parts(ip) {
+  const p = ip.split(".").map(Number);
+  return p.length === 4 && p.every((n) => Number.isInteger(n) && n >= 0 && n <= 255) ? p : null;
+}
+function isPrivateAddress(ip) {
+  let s = String(ip || "").toLowerCase().replace(/^\[|\]$/g, "");
+  const zone = s.indexOf("%");
+  if (zone >= 0) s = s.slice(0, zone);
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (mapped) s = mapped[1];
+  const v4 = v4Parts(s);
+  if (v4) {
+    const [a, b] = v4;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (isIP(s) === 6) {
+    if (s === "::" || s === "::1") return true;
+    if (/^f[cd]/.test(s)) return true;
+    if (/^fe[89ab]/.test(s)) return true;
+    if (/^ff/.test(s)) return true;
+    return false;
+  }
+  return false;
+}
+function hostOf(u) {
+  try {
+    return new URL(u).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  } catch {
+    return "";
+  }
+}
+async function resolveAll(host, lookupImpl) {
+  if (isIP(host)) return [host];
+  if (host === "localhost" || host.endsWith(".localhost")) return ["127.0.0.1"];
+  const got = await lookupImpl(host, { all: true });
+  return (Array.isArray(got) ? got : [got]).map((x) => typeof x === "string" ? x : x.address);
+}
+async function checkUrl(url, { allowedPrivateHosts = [], lookupImpl = lookup } = {}) {
+  let u;
+  try {
+    u = new URL(String(url));
+  } catch {
+    throw new Error("bad url");
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("bad protocol");
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) throw new Error("no host");
+  const addrs = await resolveAll(host, lookupImpl);
+  if (!addrs.length) throw new Error("no address");
+  if (addrs.some((a) => isPrivateAddress(a))) {
+    const allowed = allowedPrivateHosts.map((h) => String(h || "").toLowerCase().replace(/^\[|\]$/g, "")).filter(Boolean);
+    if (!allowed.includes(host)) throw new Error("private address blocked");
+  }
+  return u;
+}
+async function readLimited(res, maxBytes) {
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length > maxBytes ? { tooBig: true } : { buf };
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {
+      }
+      return { tooBig: true };
+    }
+    chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+  }
+  return { buf: Buffer.concat(chunks) };
+}
+async function safeFetchBytes(url, { maxBytes, timeoutMs = 2e4, fetchImpl = fetch, allowedPrivateHosts = [], lookupImpl = lookup, checkPrivate = true } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    let current = String(url);
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      if (checkPrivate) await checkUrl(current, { allowedPrivateHosts, lookupImpl });
+      else {
+        const u = new URL(current);
+        if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("bad protocol");
+      }
+      const r = await fetchImpl(current, { signal: ctrl.signal, redirect: "manual" });
+      const loc = r.headers?.get?.("location");
+      if ([301, 302, 303, 307, 308].includes(r.status) || r.status === 0 && loc) {
+        try {
+          await r.body?.cancel?.();
+        } catch {
+        }
+        if (!loc) return { ok: false, status: r.status };
+        current = new URL(loc, current).toString();
+        continue;
+      }
+      const type = String(r.headers?.get?.("content-type") || "");
+      if (!r.ok) {
+        try {
+          await r.body?.cancel?.();
+        } catch {
+        }
+        return { ok: false, status: r.status, type };
+      }
+      const got = await readLimited(r, maxBytes);
+      if (got.tooBig) return { ok: false, status: 0, tooBig: true, type };
+      return { ok: true, status: r.status, buf: got.buf, type };
+    }
+    return { ok: false, status: 0, blocked: true };
+  } catch (e) {
+    return { ok: false, status: 0, blocked: /private|protocol|bad url|no host/.test(String(e?.message || "")) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// server/guide-core.mjs
 var MAX_GUIDE_BYTES = 80 * 1024 * 1024;
 var GUIDE_REFRESH_MS = 6 * 60 * 60 * 1e3;
 var LOGO_MAX_BYTES = 512 * 1024;
@@ -2068,27 +2200,18 @@ function createGuideStore({ dataDir, fetchImpl = fetch, now = () => Date.now(), 
     } catch {
     }
   }
-  async function fetchBytes(url, maxBytes, timeoutMs) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const r = await fetchImpl(url, { signal: ctrl.signal, redirect: "follow" });
-      if (!r.ok) return { ok: false, status: r.status };
-      let buf = Buffer.from(await r.arrayBuffer());
-      if (buf.length > maxBytes) return { ok: false, status: 0, tooBig: true };
-      if (buf.length > 2 && buf[0] === 31 && buf[1] === 139) {
-        try {
-          buf = gunzipSync(buf, { maxOutputLength: maxBytes * 4 });
-        } catch {
-          return { ok: false };
-        }
+  async function fetchBytes(url, maxBytes, timeoutMs, { playlistUrl = "" } = {}) {
+    const r = await safeFetchBytes(url, { maxBytes, timeoutMs, fetchImpl, allowedPrivateHosts: [hostOf(playlistUrl)] });
+    if (!r.ok) return { ok: false, status: r.status, tooBig: r.tooBig };
+    let buf = r.buf;
+    if (buf.length > 2 && buf[0] === 31 && buf[1] === 139) {
+      try {
+        buf = gunzipSync(buf, { maxOutputLength: maxBytes * 4 });
+      } catch {
+        return { ok: false };
       }
-      return { ok: true, buf, type: String(r.headers?.get?.("content-type") || "") };
-    } catch {
-      return { ok: false };
-    } finally {
-      clearTimeout(timer);
     }
+    return { ok: true, buf, type: r.type || "" };
   }
   async function ensure(catalog, { force = false } = {}) {
     if (loading) return loading;
@@ -2096,11 +2219,12 @@ function createGuideStore({ dataDir, fetchImpl = fetch, now = () => Date.now(), 
     loading = (async () => {
       try {
         const playlistUrl = catalog.playlistUrlForGuide?.() || "";
+        lastCatalog = catalog;
         if (!playlistUrl) {
           status = "none";
           return status;
         }
-        const pl = await fetchBytes(playlistUrl, 24 * 1024 * 1024, 2e4);
+        const pl = await fetchBytes(playlistUrl, 24 * 1024 * 1024, 2e4, { playlistUrl });
         const header = pl.ok ? pl.buf.toString("utf8", 0, 2e3) : "";
         const guideUrl = guideUrlFor(playlistUrl, header);
         if (!guideUrl) {
@@ -2108,7 +2232,7 @@ function createGuideStore({ dataDir, fetchImpl = fetch, now = () => Date.now(), 
           fetchedAt = now();
           return status;
         }
-        const g = await fetchBytes(guideUrl, MAX_GUIDE_BYTES, 6e4);
+        const g = await fetchBytes(guideUrl, MAX_GUIDE_BYTES, 6e4, { playlistUrl });
         if (!g.ok) {
           status = programmes.size ? "ok" : "failed";
           fetchedAt = programmes.size ? fetchedAt : now() - GUIDE_REFRESH_MS + 15 * 6e4;
@@ -2145,6 +2269,7 @@ function createGuideStore({ dataDir, fetchImpl = fetch, now = () => Date.now(), 
   function logoKey(url) {
     return createHash2("sha256").update(url).digest("hex").slice(0, 32);
   }
+  let lastCatalog = null;
   async function logo(channel) {
     const url = String(channel?.logo || "");
     if (!/^https?:\/\//i.test(url)) return null;
@@ -2158,15 +2283,17 @@ function createGuideStore({ dataDir, fetchImpl = fetch, now = () => Date.now(), 
       const meta = file ? file + ".type" : null;
       try {
         if (file && existsSync2(file) && now() - statSync(file).mtimeMs < LOGO_TTL_MS) {
-          const hit = { buf: readFileSync(file), type: existsSync2(meta) ? readFileSync(meta, "utf8") : "image/png" };
+          const cachedType = existsSync2(meta) ? readFileSync(meta, "utf8") : "image/png";
+          if (/svg/i.test(cachedType)) return null;
+          const hit = { buf: readFileSync(file), type: cachedType };
           logoMemo.set(key, hit);
           return hit;
         }
       } catch {
       }
-      const r = await fetchBytes(url, LOGO_MAX_BYTES, 1e4);
+      const r = await fetchBytes(url, LOGO_MAX_BYTES, 1e4, { playlistUrl: lastCatalog?.playlistUrlForGuide?.() || "" });
       const type = (r.type || "").split(";")[0].trim().toLowerCase();
-      if (!r.ok || !/^image\/(png|jpeg|jpg|webp|gif|svg\+xml)$/.test(type)) {
+      if (!r.ok || !/^image\/(png|jpeg|jpg|webp|gif)$/.test(type)) {
         logoFails.set(key, now());
         return null;
       }
@@ -2185,7 +2312,9 @@ function createGuideStore({ dataDir, fetchImpl = fetch, now = () => Date.now(), 
     logoPending.set(key, job);
     return job;
   }
-  return { ensure, guideFor, logo, status: () => status };
+  return { ensure, guideFor, logo, status: () => status, useCatalog: (c) => {
+    lastCatalog = c;
+  } };
 }
 
 // server/stream-core.mjs
@@ -2407,7 +2536,8 @@ function sanitizeChannel(ch) {
     name: String(ch.name || ""),
     tvgId: String(ch.tvgId || ""),
     group: String(ch.group || "Other"),
-    logo: /^https:\/\//i.test(String(ch.logo || "")) ? String(ch.logo) : ""
+    logo: ""
+    // 3.3.0: logo links are not sent to phones (they may point at the provider); logos come through /stream/logo
   };
 }
 function channelGroups(channels) {
@@ -2593,20 +2723,19 @@ function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now()
     if (!config.playlistUrl) {
       return { ok: false, error: "No Umbrel M3U playlist link is saved yet." };
     }
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 2e4);
     try {
-      const r = await fetchImpl(config.playlistUrl, { signal: ctrl.signal, redirect: "follow" });
+      const got = await safeFetchBytes(config.playlistUrl, { maxBytes: MAX_M3U_BYTES, timeoutMs: 2e4, fetchImpl, allowedPrivateHosts: [hostOf(config.playlistUrl)] });
+      const r = { ok: got.ok, status: got.status };
+      if (got.tooBig) {
+        return { ok: false, error: "Playlist file is too large (24 MB max)." };
+      }
       if (!r.ok) {
         return {
           ok: false,
           error: `Playlist server at ${maskStreamUrl(config.playlistUrl)} returned HTTP ${r.status}.`
         };
       }
-      const buf = new Uint8Array(await r.arrayBuffer());
-      if (buf.byteLength > MAX_M3U_BYTES) {
-        return { ok: false, error: "Playlist file is too large (24 MB max)." };
-      }
+      const buf = new Uint8Array(got.buf);
       const text = decodeM3uBytes(buf);
       const count = indexM3uText(text);
       if (!count) {
@@ -2619,8 +2748,6 @@ function createCatalogStore({ dataDir, fetchImpl = fetch, now = () => Date.now()
         ok: false,
         error: `Could not reach ${maskStreamUrl(config.playlistUrl)} from the Umbrel.`
       };
-    } finally {
-      clearTimeout(timer);
     }
   }
   async function setConfig({ playlistUrl, maxStreams, clear } = {}) {
@@ -2714,7 +2841,8 @@ function createStreamManager({
       channelId: s.channelId,
       name: s.channel?.name || "Live TV",
       group: s.channel?.group || "",
-      logo: s.channel?.logo || "",
+      logo: "",
+      // 3.3.0: logo links stay on the Umbrel; phones get logos through /stream/logo
       playlistUrl: `stream/hls/${s.id}/index.m3u8`,
       startedBy: s.startedBy,
       startedAt: s.startedAt,
@@ -2956,6 +3084,7 @@ async function startStreamServer({
   mkdirSync3(tmpDir, { recursive: true, mode: 448 });
   const catalog = createCatalogStore({ dataDir, fetchImpl });
   const guide = createGuideStore({ dataDir, fetchImpl, log });
+  guide.useCatalog?.(catalog);
   const manager = createStreamManager({
     tmpDir,
     getMaxStreams: () => catalog.getMaxStreams(),
@@ -3005,7 +3134,6 @@ async function startStreamServer({
         "/stream/channels",
         "/stream/start",
         "/stream/stop",
-        "/stream/m3u-fetch",
         "/stream/guide",
         "/stream/logo"
       ].includes(path);
@@ -3117,31 +3245,8 @@ async function startStreamServer({
           reply(res, 404, { error: "no logo" });
           return;
         }
-        res.writeHead(200, { "Content-Type": got.type, "Cache-Control": "private, max-age=86400", "Content-Length": got.buf.length });
+        res.writeHead(200, { "Content-Type": got.type, "Cache-Control": "private, max-age=86400", "Content-Length": got.buf.length, "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox" });
         res.end(got.buf);
-        return;
-      }
-      if (path === "/stream/m3u-fetch") {
-        const url = validateStreamUrl(input.url);
-        if (!url) {
-          reply(res, 400, { error: "Please paste a valid http:// or https:// M3U link." });
-          return;
-        }
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 15e3);
-        try {
-          const r = await fetchImpl(url, { signal: ctrl.signal, redirect: "follow" });
-          if (!r.ok) {
-            reply(res, 502, { error: `Playlist server at ${maskStreamUrl(url)} returned HTTP ${r.status}.` });
-            return;
-          }
-          const buf = new Uint8Array(await r.arrayBuffer());
-          reply(res, 200, { ok: true, text: new TextDecoder("utf-8", { fatal: false }).decode(buf) });
-        } catch {
-          reply(res, 502, { error: `Could not reach ${maskStreamUrl(url)} from the Umbrel.` });
-        } finally {
-          clearTimeout(timer);
-        }
         return;
       }
     } catch {
