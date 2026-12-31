@@ -189,7 +189,7 @@
 
   function scan() {
     if (!enabled()) {
-      var rows = document.querySelectorAll('.composerhelps, .gedithelp'); for (var r = 0; r < rows.length; r++) rows[r].parentNode.removeChild(rows[r]);
+      var rows = document.querySelectorAll('.composerhelps, .gedithelp, .unreadhelp'); for (var r = 0; r < rows.length; r++) rows[r].parentNode.removeChild(rows[r]);
       var olds = document.querySelectorAll('.infotip');
       for (var i = 0; i < olds.length; i++) olds[i].parentNode.removeChild(olds[i]);
       close();
@@ -197,7 +197,7 @@
       syncToggle();
       return;
     }
-    var nodes = document.querySelectorAll('button, h2, label, p, span, #additem');   /* 0.17.0: #additem for the grocery edit help */
+    var nodes = document.querySelectorAll('button, h2, label, p, span, #additem, #rooms');   /* 0.18.0: #rooms */   /* 0.17.0: #additem for the grocery edit help */
     for (var n = 0; n < nodes.length; n++) {
       var el = nodes[n];
       if (el.classList && el.classList.contains('infotip')) continue;
@@ -205,6 +205,7 @@
       if (el.id === 'expbtn') placeAfter(el, 'disappearing');
       else if (el.id === 'editmsg') placeAfter(el, 'editmsg');
       else if (el.id === 'gedittitle') placeAfter(el, 'editgroc');
+      else if (el.id === 'gpricestitle') placeAfter(el, 'storeprices');   /* 0.18.0 */
       else if (el.id === 'additem' && el.parentNode) placeGroceryTip(el);
       else if (tx === 'Send read receipts' && el.tagName === 'SPAN') placeAfter(el.parentNode, 'seen');
       else if (el.id === 'gifbtn') placeComposerTip(el, 'gif');
@@ -214,6 +215,7 @@
       else if (el.id === 'housenote') placeAfter(el, 'house');
       else if (el.id === 'noteaddchk') placeAfter(el, 'checklist');
       else if (tx.indexOf('+ Private chat') === 0) placeAfter(el, 'private-chat');
+      if (el.id === 'rooms') placeUnreadTip(el);
       else if (tx === '+ Folder') placeAfter(el, 'folders');
       else if (tx.indexOf('+ Add photo') === 0) placeAfter(el, 'paste');
       else if (el.tagName === 'LABEL' && tx === 'Repeat') placeAfter(el, 'repeat');
@@ -239,9 +241,31 @@
     if (nx && nx.classList && nx.classList.contains('gedithelp')) return;
     var line = document.createElement('p');
     line.className = 'small gedithelp';
-    line.appendChild(document.createTextNode('Tap Edit next to an item to change it. '));
-    line.appendChild(button('editgroc'));
+    var s1 = document.createElement('span');
+    s1.style.whiteSpace = 'nowrap';
+    s1.appendChild(document.createTextNode('Tap Edit next to an item to change it. '));
+    s1.appendChild(button('editgroc'));
+    line.appendChild(s1);
+    if (texts().storeprices) {   /* 0.18.0 */
+      var s2 = document.createElement('span');
+      s2.style.whiteSpace = 'nowrap';
+      s2.appendChild(document.createTextNode('  Store prices: '));
+      s2.appendChild(button('storeprices'));
+      line.appendChild(s2);
+    }
     form.insertAdjacentElement('afterend', line);
+  }
+
+  // 0.18.0: help for the unread count, a small line under the chat buttons
+  function placeUnreadTip(rooms) {
+    if (!texts().unreadchat || !rooms.parentNode) return;
+    var nx = rooms.nextElementSibling;
+    if (nx && nx.classList && nx.classList.contains('unreadhelp')) return;
+    var line = document.createElement('p');
+    line.className = 'small unreadhelp expline';
+    line.appendChild(document.createTextNode('Unread messages '));
+    line.appendChild(button('unreadchat'));
+    rooms.insertAdjacentElement('afterend', line);
   }
 
   function ensureDialog() {

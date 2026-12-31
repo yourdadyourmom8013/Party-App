@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Family
-version: "0.17.0"
+version: "0.18.0"
 tagline: Private family chat, calendar with to-dos, notes and grocery list, reached only through Tailscale
 description: >-
   Family is a private app for one household: family chat, a shared calendar, a grocery list and reminders,
@@ -31,6 +31,8 @@ path: "/admin.html"
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  0.18.0 adds store prices to grocery items (tap Edit, add a price for each store; the cheapest is highlighted)
+  and a small unread count on the Chat tab when new chat messages arrive while you are on another tab.
   0.17.0 lets you edit grocery list items: tap Edit next to an item, change its name, and tap Save. Everyone sees the change.
   It also includes everything from 0.16.0: read receipts ("Seen by") across Chat, Calendar, Notes, Groceries, and Today,
   smoother loading of chat pictures and GIFs, and editing your own sent chat messages.

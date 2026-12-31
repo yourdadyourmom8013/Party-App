@@ -1028,7 +1028,8 @@ class Handler(BaseHTTPRequestHandler):
                 i["rx"] = rx[i["id"]]
         with DB_LOCK:
             self.attach_seen(conn, "grocery", items, creator_key="added_by_id")
-        return self.send(200, {"items": items, "rev": REV[0]}, refresh)
+            stores = self.attach_prices(conn, items)   # 0.18.0
+        return self.send(200, {"items": items, "stores": stores, "rev": REV[0]}, refresh)
 
     def grocery_add(self):
         user, _, _ = self.session()
@@ -1102,6 +1103,148 @@ class Handler(BaseHTTPRequestHandler):
             conn.commit()
         bump()
         return self.send(200, {"ok": True, "id": gid, "text": text})
+
+    # ---------------------------------------------------------------- 0.18.0: store prices on grocery items
+    MAX_PRICES = 12
+
+    def attach_prices(self, conn, items):
+        """Adds "prices" ([{store, cents}] cheapest first) to each grocery item. Returns the store names used so far."""
+        if "grocery_prices" not in chatclean.tables(conn):
+            for i in items:
+                i["prices"] = []
+            return []
+        by = {}
+        for iid, store, cents in conn.execute("SELECT item_id, store, cents FROM grocery_prices ORDER BY cents, store_key").fetchall():
+            by.setdefault(iid, []).append({"store": store, "cents": cents})
+        for i in items:
+            i["prices"] = by.get(i["id"], [])
+        seen, stores = set(), []
+        for (store,) in conn.execute("SELECT store FROM grocery_prices ORDER BY updated DESC").fetchall():
+            if store.lower() not in seen:
+                seen.add(store.lower()); stores.append(store)
+        return stores[:30]
+
+    @staticmethod
+    def parse_price(v):
+        """'1', '1.5', '1.50', '$2', '$ 2.25' -> cents. Anything else -> None."""
+        t = str(v if v is not None else "").strip().replace(" ", "")
+        if t.startswith("$"):
+            t = t[1:]
+        if not re.fullmatch(r"(\d{1,4}(\.\d{1,2})?|\.\d{1,2})", t):
+            return None
+        whole, _, frac = t.partition(".")
+        return int(whole or 0) * 100 + int((frac + "00")[:2])
+
+    def clean_prices(self, raw):
+        if not isinstance(raw, list) or len(raw) > self.MAX_PRICES:
+            raise HttpError(400, "bad-prices")
+        out, keys = [], set()
+        for p in raw:
+            if not isinstance(p, dict):
+                raise HttpError(400, "bad-prices")
+            store = re.sub(r"\s+", " ", str(p.get("store") or "")).strip()[:30]
+            if not store:
+                raise HttpError(400, "store-needed")
+            if store.lower() in keys:
+                raise HttpError(400, "store-twice")
+            cents = self.parse_price(p.get("price"))
+            if cents is None:
+                raise HttpError(400, "bad-price")
+            keys.add(store.lower())
+            out.append((store.lower(), store, cents))
+        return out
+
+    def grocery_prices(self):
+        """0.18.0: set the store prices of one grocery item to exactly the list sent (add, change, remove).
+        Only this item's price rows change; the item itself, its reactions and 'Seen by' stay as they are."""
+        user, _, _ = self.session()
+        data = self.read_json(8192)
+        gid = str(data.get("id") or "")
+        prices = self.clean_prices(data.get("prices"))
+        conn = self.conn()
+        with DB_LOCK:
+            if not conn.execute("SELECT 1 FROM grocery WHERE id = ? AND archived_at IS NULL", (gid,)).fetchone():
+                raise HttpError(404, "no-such-item")
+            old = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT store_key, store, cents FROM grocery_prices WHERE item_id = ?", (gid,)).fetchall()}
+            new = {k: (st, c_) for k, st, c_ in prices}
+            if old == new:
+                return self.send(200, {"ok": True, "id": gid, "unchanged": True})
+            now = c.now()
+            for k in old:
+                if k not in new:   # the person removed this store price in the edit form
+                    conn.execute("DELETE FROM grocery_prices WHERE item_id = ? AND store_key = ?", (gid, k))
+            for k, (st, c_) in new.items():
+                if old.get(k) != (st, c_):
+                    conn.execute("INSERT INTO grocery_prices (item_id, store_key, store, cents, updated, updated_by) VALUES (?, ?, ?, ?, ?, ?) "
+                                 "ON CONFLICT(item_id, store_key) DO UPDATE SET store = excluded.store, cents = excluded.cents, "
+                                 "updated = excluded.updated, updated_by = excluded.updated_by", (gid, k, st, c_, now, user["id"]))
+            conn.execute("UPDATE grocery SET updated = ? WHERE id = ?", (now, gid))
+            conn.commit()
+        bump()
+        return self.send(200, {"ok": True, "id": gid})
+
+    # ---------------------------------------------------------------- 0.18.0: unread chat counts (private to each person)
+    def chat_top(self, conn, chat):
+        if chat == "family":
+            return conn.execute("SELECT COALESCE(MAX(seq), 0) FROM messages").fetchone()[0]
+        return conn.execute("SELECT COALESCE(MAX(seq), 0) FROM room_messages WHERE room_id = ?", (chat,)).fetchone()[0]
+
+    def unread_counts(self, conn, user):
+        """Messages from other people, newer than this person's own last-read place, per chat. Never shared with anyone
+        else and not tied to the 'Send read receipts' choice."""
+        uid = user["id"]
+        chats = ["family"] + [r[0] for r in conn.execute("SELECT room_id FROM room_members WHERE user_id = ?", (uid,)).fetchall()]
+        out = {}
+        for chat in chats:
+            row = conn.execute("SELECT seq FROM chat_reads WHERE user_id = ? AND chat_id = ?", (uid, chat)).fetchone()
+            if row is None and chat != "family":
+                # a private chat started after the update: everything in it from other people is new to this person
+                row = (0,)
+            if row is None:   # first time in the family chat (for example a person added after the update): start from now
+                conn.execute("INSERT OR IGNORE INTO chat_reads (user_id, chat_id, seq, updated) VALUES (?, ?, ?, ?)",
+                             (uid, chat, self.chat_top(conn, chat), c.now()))
+                conn.commit()
+                out[chat] = 0
+                continue
+            if chat == "family":
+                n = conn.execute("SELECT COUNT(*) FROM messages WHERE seq > ? AND user_id != ? AND sys = 0", (row[0], uid)).fetchone()[0]
+            else:
+                n = conn.execute("SELECT COUNT(*) FROM room_messages WHERE room_id = ? AND seq > ? AND user_id != ? AND sys = 0",
+                                 (chat, row[0], uid)).fetchone()[0]
+            out[chat] = n
+        return out
+
+    def chat_unread(self):
+        user, _, refresh = self.session()
+        conn = self.conn()
+        with DB_LOCK:
+            if "chat_reads" not in chatclean.tables(conn):
+                return self.send(200, {"chats": {}, "total": 0}, refresh)
+            counts = self.unread_counts(conn, user)
+        return self.send(200, {"chats": counts, "total": sum(counts.values()), "rev": REV[0]}, refresh)
+
+    def chat_read(self):
+        """This person has this chat open on screen: remember the newest message as read, for them only."""
+        user, _, _ = self.session()
+        data = self.read_json(1024)
+        room = str(data.get("room") or "")
+        conn = self.conn()
+        with DB_LOCK:
+            if room:
+                self.my_room(conn, room, user)
+            chat = room or "family"
+            top = self.chat_top(conn, chat)
+            try:
+                seq = int(data["seq"]) if data.get("seq") is not None else top
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad-request")
+            seq = max(0, min(seq, top))
+            conn.execute("INSERT INTO chat_reads (user_id, chat_id, seq, updated) VALUES (?, ?, ?, ?) "
+                         "ON CONFLICT(user_id, chat_id) DO UPDATE SET seq = MAX(chat_reads.seq, excluded.seq), updated = excluded.updated",
+                         (user["id"], chat, seq, c.now()))
+            conn.commit()
+            counts = self.unread_counts(conn, user)
+        return self.send(200, {"ok": True, "chats": counts, "total": sum(counts.values())})
 
     def grocery_clear(self):
         self.session()
@@ -3166,6 +3309,9 @@ ROUTES = {
     ("POST", "/api/grocery"): Handler.grocery_add,
     ("POST", "/api/grocery/check"): Handler.grocery_check,
     ("POST", "/api/grocery/edit"): Handler.grocery_edit,   # 0.17.0
+    ("POST", "/api/grocery/prices"): Handler.grocery_prices,   # 0.18.0
+    ("GET", "/api/chat/unread"): Handler.chat_unread,   # 0.18.0
+    ("POST", "/api/chat/read"): Handler.chat_read,   # 0.18.0
     ("POST", "/api/grocery/clear-checked"): Handler.grocery_clear,
     ("GET", "/api/family/members"): Handler.family_members,
     ("POST", "/api/family/code"): Handler.family_code,

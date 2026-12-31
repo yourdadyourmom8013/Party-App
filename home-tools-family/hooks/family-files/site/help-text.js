@@ -125,6 +125,18 @@
       how: ['Open Groceries and tap Edit next to the item (or press and hold the item and tap Edit).', 'Change the name, then tap Save. Tap Cancel to leave it as it was.'],
       know: 'Everyone in the family sees the change. Ticking the box still checks the item off, and reactions and "Seen by" stay with the item.'
     },
+    storeprices: {
+      title: 'Store prices on groceries',
+      what: 'You can write down what an item costs at different stores, like Walmart $1.00 and Food Lion $2.00.',
+      how: ['Open Groceries and tap Edit next to the item.', 'Tap a store under Quick pick (or type a store name), then type the price, like 1.50.', 'Tap + Add a store price for another store. Tap the x to remove one.', 'Tap Save.'],
+      know: 'The prices show under the item, and the cheapest one is highlighted in green. The box at the top adds up the cheapest price of each item still to buy, plus what the list would cost at each store. Everyone sees the prices.'
+    },
+    unreadchat: {
+      title: 'Unread chat count',
+      what: 'When new chat messages arrive while you are on another tab, a small red number shows on the Chat tab.',
+      how: ['Look at the Chat tab at the bottom to see how many messages are waiting.', 'Open Chat. The number on each chat button (Family, Katie, and so on) shows which chat they are in.', 'Open that chat to read them, and the number goes away.'],
+      know: 'Your own messages are never counted. The count is private to you and works even if you turned off Send read receipts. More than 9 shows as 9+.'
+    },
     editmsg: {
       title: 'Editing a sent message',
       what: 'You can fix a typo or update your own message after sending it.',

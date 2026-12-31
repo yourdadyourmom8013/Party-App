@@ -208,6 +208,23 @@ CREATE TABLE IF NOT EXISTS item_read_receipts (
   PRIMARY KEY (kind, item_id, user_id));
 CREATE INDEX IF NOT EXISTS item_read_receipts_item ON item_read_receipts (kind, item_id)
 """,
+    # 0.18.0: store prices on grocery items, and each person's own "last read" place in each chat (for the unread
+    # badge on the Chat tab). Strictly ADD-ONLY: two new tables, nothing changed or removed. Existing chats are marked
+    # as read up to their newest message, so the badge only counts messages that arrive after the update.
+    # Rolling back to 0.17.0 (0.18.1) ignores both tables cleanly; the prices are kept for when 0.18.0 comes back.
+    11: """
+CREATE TABLE IF NOT EXISTS grocery_prices (
+  item_id TEXT NOT NULL, store_key TEXT NOT NULL, store TEXT NOT NULL, cents INTEGER NOT NULL,
+  updated REAL NOT NULL, updated_by TEXT, PRIMARY KEY (item_id, store_key));
+CREATE TABLE IF NOT EXISTS chat_reads (
+  user_id TEXT NOT NULL, chat_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL,
+  PRIMARY KEY (user_id, chat_id));
+INSERT OR IGNORE INTO chat_reads (user_id, chat_id, seq, updated)
+  SELECT u.id, 'family', (SELECT COALESCE(MAX(seq), 0) FROM messages), CAST(strftime('%s', 'now') AS REAL) FROM users u;
+INSERT OR IGNORE INTO chat_reads (user_id, chat_id, seq, updated)
+  SELECT rm.user_id, rm.room_id, (SELECT COALESCE(MAX(seq), 0) FROM room_messages m WHERE m.room_id = rm.room_id),
+  CAST(strftime('%s', 'now') AS REAL) FROM room_members rm
+""",
 }
 LATEST = max(MIGRATIONS)
 
