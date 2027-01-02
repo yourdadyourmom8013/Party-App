@@ -178,6 +178,76 @@ function day(value) {
   const m = String(value || "").match(/\b(\d{4}-\d{2}-\d{2})/);
   return m ? m[1] : "";
 }
+var MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+var MONTH_RE = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+var THIS_YEAR = () => (/* @__PURE__ */ new Date()).getFullYear();
+function fullYear(y) {
+  const n = Number(y);
+  if (String(y).length === 4) return n;
+  return n <= 39 ? 2e3 + n : 1900 + n;
+}
+function validDate(y, m, d) {
+  y = Number(y);
+  m = Number(m);
+  d = Number(d);
+  if (!(y >= 1940 && y <= THIS_YEAR() + 1) || !(m >= 1 && m <= 12) || !(d >= 1 && d <= 31)) return "";
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCMonth() !== m - 1) return "";
+  return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+}
+function showDateInText(text) {
+  const t = String(text || "");
+  let m = t.match(/\b(19[4-9]\d|20[0-4]\d)-(\d{1,2})-(\d{1,2})\b/);
+  if (m) {
+    const v = validDate(m[1], m[2], m[3]);
+    if (v) return v;
+  }
+  const re = /(?<![\d./-])(\d{1,2})([./-])(\d{1,2})\2(\d{4}|\d{2})(?![\d/-]|\.\d)/g;
+  while (m = re.exec(t)) {
+    const v = validDate(fullYear(m[4]), m[1], m[3]);
+    if (v) return v;
+  }
+  m = t.match(new RegExp("\\b" + MONTH_RE + "\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+((?:19|20)\\d{2})\\b", "i"));
+  if (m) {
+    const v = validDate(m[3], MONTH_NAMES.indexOf(m[1].toLowerCase().slice(0, 3)) + 1, m[2]);
+    if (v) return v;
+  }
+  m = t.match(new RegExp("\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+" + MONTH_RE + "\\.?,?\\s+((?:19|20)\\d{2})\\b", "i"));
+  if (m) {
+    const v = validDate(m[3], MONTH_NAMES.indexOf(m[2].toLowerCase().slice(0, 3)) + 1, m[1]);
+    if (v) return v;
+  }
+  return "";
+}
+function isoDay(ms) {
+  const d = new Date(ms);
+  return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : "";
+}
+function dateFromAgo(text, now = Date.now()) {
+  const m = String(text || "").match(/(\d+)\s*(second|minute|hour|day|week|month|year)s?\s+ago/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  const unit = m[2].toLowerCase();
+  const dayMs = 864e5;
+  const span = { second: 1e3, minute: 6e4, hour: 36e5, day: dayMs, week: 7 * dayMs, month: 30.44 * dayMs, year: 365.25 * dayMs }[unit];
+  return { date: isoDay(now - n * span), approx: unit === "month" || unit === "year" };
+}
+function withDates(row, { uploaded = "", ago = "", now = Date.now() } = {}) {
+  const show = showDateInText(row.title);
+  if (show) return { ...row, date: show, year: Number(show.slice(0, 4)), dateFrom: "show" };
+  let posted = uploaded;
+  let approx = false;
+  if (!posted && ago) {
+    const a = dateFromAgo(ago, now);
+    if (a) {
+      posted = a.date;
+      approx = a.approx;
+    }
+  }
+  if (posted) return { ...row, date: posted, year: Number(posted.slice(0, 4)), dateFrom: "posted", ...approx ? { dateApprox: true } : {} };
+  const y = year(row.title);
+  return y ? { ...row, year: y } : row;
+}
 async function getJson(fetchImpl, url, timeoutMs = 8e3) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -206,9 +276,26 @@ var SOURCES = [
       if (q.year) parts.push("year:" + Number(q.year));
       const place = lucene(q.venue || q.city || "");
       if (place) parts.push("(venue:(" + place + ") OR coverage:(" + place + "))");
-      const url = base + "/advancedsearch.php?q=" + encodeURIComponent(parts.join(" AND ")) + "&fl[]=identifier&fl[]=title&fl[]=date&fl[]=venue&fl[]=coverage&fl[]=creator&sort[]=downloads+desc&rows=30&output=json";
-      const json = await getJson(fetchImpl, url);
-      return (json?.response?.docs || []).filter((d) => /^[A-Za-z0-9._-]{3,100}$/.test(d.identifier || "")).map((d) => ({
+      const fields = "&fl[]=identifier&fl[]=title&fl[]=date&fl[]=venue&fl[]=coverage&fl[]=creator&rows=30&output=json";
+      const head = base + "/advancedsearch.php?q=" + encodeURIComponent(parts.join(" AND "));
+      const [popular, newest] = await Promise.allSettled([
+        getJson(fetchImpl, head + fields.replace("&rows=30", "&sort[]=downloads+desc&rows=30")),
+        getJson(fetchImpl, head + fields.replace("&rows=30", "&sort[]=date+desc&rows=20"))
+      ]);
+      if (popular.status === "rejected" && newest.status === "rejected") throw popular.reason;
+      const docs = [];
+      const seen = /* @__PURE__ */ new Set();
+      const take = (r, n) => {
+        if (r.status === "fulfilled") {
+          for (const d of (r.value?.response?.docs || []).slice(0, n)) if (!seen.has(d.identifier)) {
+            seen.add(d.identifier);
+            docs.push(d);
+          }
+        }
+      };
+      take(newest, 20);
+      take(popular, 30);
+      return docs.filter((d) => /^[A-Za-z0-9._-]{3,100}$/.test(d.identifier || "")).map((d) => ({
         title: clip(d.title),
         artist: clip(Array.isArray(d.creator) ? d.creator[0] : d.creator, 80),
         date: day(d.date),
@@ -218,7 +305,8 @@ var SOURCES = [
         kind: "show",
         media: "audio",
         play: { type: "archive", id: d.identifier },
-        url: "https://archive.org/details/" + d.identifier
+        url: "https://archive.org/details/" + d.identifier,
+        ...day(d.date) ? { dateFrom: "show" } : {}
       }));
     }
   },
@@ -266,18 +354,17 @@ var SOURCES = [
     id: "youtube",
     label: "YouTube",
     media: "video",
-    async search(q, { fetchImpl, instances = YT_INSTANCES }) {
+    async search(q, { fetchImpl, instances = YT_INSTANCES, now = Date.now() }) {
       let lastError = null;
       for (const inst of instances) {
         try {
           if (inst.kind === "piped") {
-            const json = await getJson(fetchImpl, inst.base + "/search?q=" + encodeURIComponent(q.text) + "&filter=videos", 6e3);
-            const items = (json?.items || []).map((it) => ({ id: String(it.url || "").match(/[?&]v=([A-Za-z0-9_-]{11})/)?.[1], title: it.title, by: it.uploaderName, secs: it.duration, when: it.uploaded }));
-            if (items.length) return items.filter((x) => x.id).slice(0, 25).map(ytRow);
+            const rows = await pipedSearch(fetchImpl, inst.base, q, now);
+            if (rows.length) return rows;
           } else {
             const json = await getJson(fetchImpl, inst.base + "/api/v1/search?q=" + encodeURIComponent(q.text) + "&type=video", 6e3);
             if (Array.isArray(json) && json.length) {
-              return json.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x.videoId || "")).slice(0, 25).map((x) => ytRow({ id: x.videoId, title: x.title, by: x.author, secs: x.lengthSeconds }));
+              return json.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x.videoId || "")).slice(0, 25).map((x) => ytRow({ id: x.videoId, title: x.title, by: x.author, secs: x.lengthSeconds, published: x.published, ago: x.publishedText }, now));
             }
           }
         } catch (error) {
@@ -293,15 +380,14 @@ var SOURCES = [
     media: "video",
     async search(q, { fetchImpl, base = "https://api.dailymotion.com" }) {
       const json = await getJson(fetchImpl, base + "/videos?search=" + encodeURIComponent(q.text) + "&fields=id,title,duration,owner.screenname,created_time&limit=15");
-      return (json?.list || []).filter((v) => /^[a-z0-9]{5,12}$/i.test(v.id || "")).map((v) => ({
+      return (json?.list || []).filter((v) => /^[a-z0-9]{5,12}$/i.test(v.id || "")).map((v) => withDates({
         title: clip(v.title),
         artist: clip(v["owner.screenname"], 80),
-        year: year(v.title),
         seconds: Number(v.duration) || 0,
         kind: Number(v.duration) > 1800 ? "show" : "song",
         media: "video",
         url: "https://www.dailymotion.com/video/" + v.id
-      }));
+      }, { uploaded: Number(v.created_time) > 0 ? isoDay(Number(v.created_time) * 1e3) : "" }));
     }
   },
   {
@@ -310,15 +396,14 @@ var SOURCES = [
     media: "video",
     async search(q, { fetchImpl, base = "https://sepiasearch.org" }) {
       const json = await getJson(fetchImpl, base + "/api/v1/search/videos?search=" + encodeURIComponent(q.text) + "&count=10");
-      return (json?.data || []).filter((v) => typeof v.url === "string" && v.url.startsWith("https://")).map((v) => ({
+      return (json?.data || []).filter((v) => typeof v.url === "string" && v.url.startsWith("https://")).map((v) => withDates({
         title: clip(v.name),
         artist: clip(v.channel?.displayName || v.account?.displayName, 80),
-        year: year(v.name),
         seconds: Number(v.duration) || 0,
         kind: Number(v.duration) > 1800 ? "show" : "song",
         media: "video",
         url: v.url.slice(0, 500)
-      }));
+      }, { uploaded: day(v.originallyPublishedAt || v.publishedAt) }));
     }
   },
   {
@@ -371,17 +456,64 @@ var LINK_SOURCES = [
   { id: "relisten-link", label: "Relisten", url: () => "https://relisten.net/" },
   { id: "setlistfm", label: "setlist.fm", url: (t) => "https://www.setlist.fm/search?query=" + encodeURIComponent(t) }
 ];
-function ytRow(x) {
-  return {
+function pipedItems(json) {
+  return (json?.items || []).filter((it) => !it.type || it.type === "stream").map((it) => ({
+    id: String(it.url || "").match(/[?&]v=([A-Za-z0-9_-]{11})/)?.[1],
+    title: it.title,
+    by: it.uploaderName,
+    secs: it.duration,
+    ago: it.uploadedDate,
+    uploaded: Number(it.uploaded) > 0 ? isoDay(Number(it.uploaded)) : ""
+  })).filter((x) => x.id);
+}
+async function pipedSearch(fetchImpl, base, q, now) {
+  const get = (text2) => getJson(fetchImpl, base + "/search?q=" + encodeURIComponent(text2) + "&filter=videos", 7e3);
+  const text = q.text;
+  const thisYear = new Date(now).getFullYear();
+  const typedYear = /\b(19|20)\d{2}\b/.test(text) || Boolean(q.year);
+  const jobs = [get(text)];
+  if (!typedYear) jobs.push(get(text + " " + thisYear), get(text + " " + (thisYear - 1)));
+  const settled = await Promise.allSettled(jobs);
+  if (settled.every((r) => r.status === "rejected")) throw settled[0].reason;
+  const lists = settled.map((r) => r.status === "fulfilled" ? pipedItems(r.value) : []);
+  const first = settled[0].status === "fulfilled" ? settled[0].value : null;
+  if (first && typeof first.nextpage === "string" && first.nextpage.length < 4e3) {
+    try {
+      const np = await getJson(fetchImpl, base + "/nextpage/search?nextpage=" + encodeURIComponent(first.nextpage) + "&q=" + encodeURIComponent(text) + "&filter=videos", 7e3);
+      lists.push(pipedItems(np));
+    } catch {
+    }
+  }
+  if (!lists.some((l) => l.length) && settled[0].status === "rejected") throw settled[0].reason;
+  const need = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3);
+  const namesBand = (x) => {
+    const hay = (String(x.title || "") + " " + String(x.by || "")).toLowerCase();
+    return need.every((w) => hay.includes(w));
+  };
+  const plain = new Set([...lists[0] || [], ...typedYear ? [] : lists[3] || []].map((x) => x.id));
+  const order = typedYear ? [0, lists.length - 1] : [1, 2, 0, 3];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const i2 of order) for (const x of lists[i2] || []) {
+    if (seen.has(x.id)) continue;
+    if (!plain.has(x.id) && !namesBand(x)) continue;
+    seen.add(x.id);
+    out.push(x);
+  }
+  return out.slice(0, 60).map((x) => ytRow(x, now));
+}
+function ytRow(x, now = Date.now()) {
+  const secs = Number(x.secs) || 0;
+  const row = {
     title: clip(x.title),
     artist: clip(x.by, 80),
-    year: year(x.title),
-    seconds: Number(x.secs) || 0,
-    kind: Number(x.secs) > 1800 ? "show" : "song",
+    seconds: secs,
+    kind: secs > 1800 ? "show" : "song",
     media: "video",
     play: { type: "youtube", id: x.id },
     url: "https://www.youtube.com/watch?v=" + x.id
   };
+  return withDates(row, { uploaded: x.ago ? "" : Number(x.published) > 0 ? isoDay(Number(x.published) * 1e3) : x.uploaded || "", ago: x.ago || "", now });
 }
 function cleanQuery(input) {
   if (!input || typeof input !== "object") return null;
@@ -403,7 +535,10 @@ function buildFacets(results) {
   const count = (key) => {
     const m = /* @__PURE__ */ new Map();
     for (const r of results) if (r[key]) m.set(r[key], (m.get(r[key]) || 0) + 1);
-    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([value, n]) => ({ value, n }));
+    const list = [...m.entries()];
+    if (key === "year") list.sort((a, b) => Number(b[0]) - Number(a[0]));
+    else list.sort((a, b) => b[1] - a[1]);
+    return list.slice(0, key === "year" ? 12 : 8).map(([value, n]) => ({ value, n }));
   };
   return {
     kind: count("kind"),
@@ -425,7 +560,7 @@ async function runSearch(input, { fetchImpl = fetch, bases = {}, instances = YT_
     const s = chosen[i2];
     if (r.status === "fulfilled") {
       status[s.id] = { ok: true, n: r.value.length, label: s.label };
-      for (const row of r.value.slice(0, 30)) results.push({ ...row, source: s.label, sourceId: s.id });
+      for (const row of r.value.slice(0, s.id === "youtube" || s.id === "archive" ? 60 : 30)) results.push({ ...row, source: s.label, sourceId: s.id });
     } else status[s.id] = { ok: false, n: 0, label: s.label };
   });
   const links = LINK_SOURCES.map((s) => ({ id: s.id, label: s.label, url: s.url(q.text) }));
@@ -436,6 +571,101 @@ async function archiveFiles(identifier, { fetchImpl = fetch, base = "https://arc
   const json = await getJson(fetchImpl, base + "/metadata/" + encodeURIComponent(identifier) + "/files", 1e4);
   const files = (json?.result || json?.files || []).filter((f) => /\.mp3$/i.test(f.name || "") && /^[^/\\]{1,200}$/.test(f.name) && !/\.\./.test(f.name)).map((f) => ({ name: f.name, title: clip(f.title || f.name, 120), track: Number(f.track) || 0, seconds: Number(f.length) || 0 })).sort((a, b) => a.track - b.track || a.name.localeCompare(b.name));
   return { ok: true, files: files.slice(0, 80) };
+}
+
+// server/tyrone-core.mjs
+var TYRONE_PREFIX = "Tyrone \u{1F916}: ";
+var PREFERRED = [/^qwen3:4b-instruct/i, /^qwen3:4b/i, /^qwen2\.5:(3|4)b/i, /^gemma3:(1|4)b/i, /^llama3\.2:(1|3)b/i, /^qwen2\.5:(0\.5|1\.5)b/i, /^gemma2:2b/i, /^phi/i, /^qwen:/i];
+function pickModel(names, forced = "") {
+  const list = (names || []).filter((n) => typeof n === "string");
+  if (forced && list.includes(forced)) return forced;
+  for (const re of PREFERRED) {
+    const hit = list.find((n) => re.test(n));
+    if (hit) return hit;
+  }
+  return "";
+}
+function cleanMessages(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(-12).map((m) => ({
+    who: String(m?.who || "").replace(/[\u0000-\u001f]/g, " ").slice(0, 40),
+    text: String(m?.text || "").replace(/[\u0000-\u0008]/g, " ").slice(0, 500)
+  })).filter((m) => m.text.trim());
+}
+function systemPrompt(mouth = "salty") {
+  return [
+    "You are Tyrone, a chat helper for two friends who watch jam band shows together.",
+    "Talk bold, cool, and swaggering, with emphatic, confident movie-tough-guy delivery. Be candid and funny.",
+    "You are not any real person or actor: never name or claim to be one, and never quote famous movie lines.",
+    mouth === "clean" ? "Keep it clean: no profanity, no slurs." : "You may curse freely and be crude and funny, but never use slurs, never aim hate at any group of people, and never make sexual comments about real people.",
+    `You have no internet and cannot look anything up, so in EVERY answer be candid and funny about your uncertainty, for example: "Now I'm not gonna lie to you, I'm working off memory here, and my memory's got more holes than a Dead bootleg..."`,
+    "Keep every reply to 1 to 3 sentences. Plain text only, no markdown."
+  ].join(" ");
+}
+function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollama_ollama_1:11434", fetchImpl = fetch, timeoutMs = 85e3, forcedModel = process.env.EYES_TYRONE_MODEL || "" } = {}) {
+  let busy = false;
+  async function call(path, body, ms) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    try {
+      const res = await fetchImpl(ollamaUrl + path, {
+        method: body ? "POST" : "GET",
+        headers: body ? { "Content-Type": "application/json" } : {},
+        body: body ? JSON.stringify(body) : void 0,
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error("status " + res.status);
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function status() {
+    try {
+      const tags = await call("/api/tags", null, 4e3);
+      const names = (tags?.models || []).map((m) => m.name || m.model);
+      const model = pickModel(names, forcedModel);
+      return { ok: true, ollama: true, model, models: names.length };
+    } catch {
+      return { ok: true, ollama: false, model: "" };
+    }
+  }
+  async function ask({ question, context, mouth }) {
+    if (busy) return { ok: false, busy: true, text: TYRONE_PREFIX + "I'm still answering the last question. Give me a moment and ask again." };
+    busy = true;
+    try {
+      const st = await status();
+      if (!st.ollama) return { ok: false, noOllama: true, text: TYRONE_PREFIX + "I can't find the local AI (Ollama) on this Umbrel, so I can't answer here." };
+      if (!st.model) return { ok: false, noModel: true, text: TYRONE_PREFIX + "Tyrone needs a model: a small one (about 2 to 4 GB, like qwen3:4b-instruct) has to be downloaded in the Ollama app first." };
+      const messages = [{ role: "system", content: systemPrompt(mouth === "clean" ? "clean" : "salty") }];
+      const ctx = cleanMessages(context);
+      if (ctx.length) messages.push({ role: "system", content: "Recent chat:\n" + ctx.map((m) => m.who + ": " + m.text).join("\n") });
+      messages.push({ role: "user", content: String(question || "").replace(/@tyrone/gi, "").trim().slice(0, 1e3) || "Hello Tyrone!" });
+      let out;
+      try {
+        out = await call("/api/chat", {
+          model: st.model,
+          messages,
+          stream: false,
+          keep_alive: "30s",
+          think: false,
+          options: { num_ctx: 2048, num_predict: 160, temperature: 0.7 }
+        }, timeoutMs);
+      } catch (error) {
+        if (error?.name === "AbortError") return { ok: false, timeout: true, text: TYRONE_PREFIX + "Sorry, that took me too long. Try asking again in a simpler way." };
+        return { ok: false, text: TYRONE_PREFIX + "Sorry, my brain hiccuped. Try again in a minute." };
+      }
+      let text = String(out?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+      if (!text) return { ok: false, text: TYRONE_PREFIX + "Hmm, I couldn't come up with anything. Try asking another way." };
+      if (text.length > 700) text = text.slice(0, 700).trim() + "\u2026";
+      return { ok: true, model: st.model, text: TYRONE_PREFIX + text };
+    } finally {
+      busy = false;
+    }
+  }
+  return { status, ask, get busy() {
+    return busy;
+  } };
 }
 
 // server/media-core.mjs
@@ -3536,6 +3766,7 @@ function startPushServer({
   const sweepTimer = setInterval(runSweep, mediaOptions.sweepEveryMs || SWEEP_EVERY_MS);
   sweepTimer.unref?.();
   const searchSent = /* @__PURE__ */ new Map();
+  const tyrone = createTyrone();
   const keyFile = join7(dataDir, "vapid.json");
   let subsLocked = false;
   const subsFile = join7(dataDir, "subscriptions.json");
@@ -3772,7 +4003,7 @@ function startPushServer({
         return;
       }
       if (path !== "/push/caretaker" && path !== "/push/caretaker-owner") {
-        if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
+        if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/tyrone", "/push/tyrone-status", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
           reply(res, 404, { error: "not found" });
           return;
         }
@@ -3833,6 +4064,15 @@ function startPushServer({
       if (path === "/push/rumble-id") {
         const result = await resolveRumbleEmbed(typeof input.url === "string" ? input.url : "", { fetchImpl, base: rumbleOembed });
         reply(res, result.ok ? 200 : 400, result.ok ? { id: result.id } : { error: result.error });
+        return;
+      }
+      if (path === "/push/tyrone" || path === "/push/tyrone-status") {
+        if (path === "/push/tyrone-status") {
+          reply(res, 200, await tyrone.status());
+          return;
+        }
+        const result = await tyrone.ask({ question: typeof input.question === "string" ? input.question : "", context: input.context, mouth: input.mouth === "clean" ? "clean" : "salty" });
+        reply(res, 200, result);
         return;
       }
       if (path === "/push/search") {

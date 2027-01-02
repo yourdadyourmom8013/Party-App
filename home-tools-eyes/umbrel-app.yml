@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "3.3.0"
+version: "3.4.0"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,15 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 3.4.0 (Show dates, newer shows, team colors, and Tyrone):
+  - Every show in Find a show now has a date, like "Dec 31, 2026". It uses the show date from the title when there is one, otherwise the day it was posted.
+  - Find a show finds recent shows again. It looks at more YouTube results, reads short dates like "11.21.26", and also looks for the newest Live Music Archive recordings, not only the most downloaded ones.
+  - New "Newest first" button on the results, and the year choices are listed newest first.
+  - Clemson colors now use orange and purple about equally, with a sunset stripe (orange, purple, blue) across the top and faint little tiger paw prints in the background. SC Gamecocks uses garnet, black, and white, with faint strutting fighting roosters in the background. Other color looks are unchanged.
+  - New chat helper, Tyrone. Type @tyrone in a chat message and Tyrone answers in the chat as "Tyrone 🤖". Tyrone runs only on the local AI (Ollama) on the Umbrel. Nothing goes to a cloud AI, and no account or key is needed. If neither Umbrel has Ollama, Tyrone says so politely and chat keeps working.
+  - Settings > Chat & Notifications has a Tyrone on/off switch, and "Tyrone's mouth: Salty / Clean". Salty is the starting choice.
+  - Together mode, disappearing messages, and Live TV work the same as before.
+
   Version 3.3.0 (More help buttons and safety cleanups):
   - More small ⓘ help buttons: under each item in the ☰ menu (Settings, Find a show, Live TV / Sports, Saved for later, Watch history), under Photo, GIF, and File in the + sheet, next to the Together mode button, End watch, Listen together, and Big-screen mode.
   - On a holiday color look (Christmas, New Year's, Valentine's Day, Easter, Fourth of July, Halloween, Thanksgiving), the ⓘ buttons become a small matching picture that still has a tiny i, like the Family app. Default, SC Gamecocks, and Clemson keep the plain ⓘ.
