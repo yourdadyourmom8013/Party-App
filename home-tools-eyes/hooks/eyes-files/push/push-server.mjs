@@ -1,6 +1,6 @@
 // server/push-server.mjs
 import { createServer } from "node:http";
-import { chmodSync as chmodSync5, existsSync as existsSync8, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync8, renameSync as renameSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { chmodSync as chmodSync5, existsSync as existsSync8, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync9, renameSync as renameSync8, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join9 } from "node:path";
 
 // server/webpush.mjs
@@ -364,7 +364,15 @@ var SOURCES = [
           } else {
             const json = await getJson(fetchImpl, inst.base + "/api/v1/search?q=" + encodeURIComponent(q.text) + "&type=video", 6e3);
             if (Array.isArray(json) && json.length) {
-              return json.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x.videoId || "")).slice(0, 25).map((x) => ytRow({ id: x.videoId, title: x.title, by: x.author, secs: x.lengthSeconds, published: x.published, ago: x.publishedText }, now));
+              return json.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x.videoId || "")).slice(0, 25).map((x) => ytRow({
+                id: x.videoId,
+                title: x.title,
+                by: x.author,
+                secs: x.lengthSeconds,
+                published: x.published,
+                ago: x.publishedText,
+                live: Boolean(x.liveNow || Number(x.lengthSeconds) === 0 && /live/i.test(String(x.publishedText || "") + " " + String(x.title || "")))
+              }, now));
             }
           }
         } catch (error) {
@@ -463,7 +471,8 @@ function pipedItems(json) {
     by: it.uploaderName,
     secs: it.duration,
     ago: it.uploadedDate,
-    uploaded: Number(it.uploaded) > 0 ? isoDay(Number(it.uploaded)) : ""
+    uploaded: Number(it.uploaded) > 0 ? isoDay(Number(it.uploaded)) : "",
+    live: Boolean(it.liveNow || it.livestream || Number(it.duration) === -1 || Number(it.duration) === 0 && !it.uploaded && !it.uploadedDate)
   })).filter((x) => x.id);
 }
 async function pipedSearch(fetchImpl, base, q, now) {
@@ -472,14 +481,19 @@ async function pipedSearch(fetchImpl, base, q, now) {
   const thisYear = new Date(now).getFullYear();
   const typedYear = /\b(19|20)\d{2}\b/.test(text) || Boolean(q.year);
   const jobs = [get(text)];
+  const wantsLiveExtra = !typedYear && !/\blive\b/i.test(text);
   if (!typedYear) jobs.push(get(text + " " + thisYear), get(text + " " + (thisYear - 1)));
+  if (wantsLiveExtra) jobs.push(get(text + " live"));
   const settled = await Promise.allSettled(jobs);
   if (settled.every((r) => r.status === "rejected")) throw settled[0].reason;
   const lists = settled.map((r) => r.status === "fulfilled" ? pipedItems(r.value) : []);
+  const liveExtraIdx = wantsLiveExtra ? lists.length - 1 : -1;
   const first = settled[0].status === "fulfilled" ? settled[0].value : null;
+  let nextPageIdx = -1;
   if (first && typeof first.nextpage === "string" && first.nextpage.length < 4e3) {
     try {
       const np = await getJson(fetchImpl, base + "/nextpage/search?nextpage=" + encodeURIComponent(first.nextpage) + "&q=" + encodeURIComponent(text) + "&filter=videos", 7e3);
+      nextPageIdx = lists.length;
       lists.push(pipedItems(np));
     } catch {
     }
@@ -490,8 +504,8 @@ async function pipedSearch(fetchImpl, base, q, now) {
     const hay = (String(x.title || "") + " " + String(x.by || "")).toLowerCase();
     return need.every((w) => hay.includes(w));
   };
-  const plain = new Set([...lists[0] || [], ...typedYear ? [] : lists[3] || []].map((x) => x.id));
-  const order = typedYear ? [0, lists.length - 1] : [1, 2, 0, 3];
+  const plain = new Set([...lists[0] || [], ...nextPageIdx >= 0 ? lists[nextPageIdx] || [] : []].map((x) => x.id));
+  const order = typedYear ? [0, ...nextPageIdx >= 0 ? [nextPageIdx] : []] : [1, 2, 0, ...nextPageIdx >= 0 ? [nextPageIdx] : [], ...liveExtraIdx >= 0 ? [liveExtraIdx] : []];
   const out = [];
   const seen = /* @__PURE__ */ new Set();
   for (const i2 of order) for (const x of lists[i2] || []) {
@@ -500,16 +514,19 @@ async function pipedSearch(fetchImpl, base, q, now) {
     seen.add(x.id);
     out.push(x);
   }
+  out.sort((a, b) => (b.live ? 1 : 0) - (a.live ? 1 : 0));
   return out.slice(0, 60).map((x) => ytRow(x, now));
 }
 function ytRow(x, now = Date.now()) {
-  const secs = Number(x.secs) || 0;
+  const live = Boolean(x.live);
+  const secs = live ? 0 : Number(x.secs) || 0;
   const row = {
     title: clip(x.title),
     artist: clip(x.by, 80),
     seconds: secs,
-    kind: secs > 1800 ? "show" : "song",
+    kind: live || secs > 1800 ? "show" : "song",
     media: "video",
+    ...live ? { live: true } : {},
     play: { type: "youtube", id: x.id },
     url: "https://www.youtube.com/watch?v=" + x.id
   };
@@ -573,8 +590,105 @@ async function archiveFiles(identifier, { fetchImpl = fetch, base = "https://arc
   return { ok: true, files: files.slice(0, 80) };
 }
 
+// server/tyrone-guard.mjs
+import { readFileSync } from "node:fs";
+var BIG_MODEL_MIN_AVAIL_GIB = 5.5;
+var UNLOAD_AVAIL_GIB = 1.5;
+var BIG_MODEL_TIMEOUT_MS = 9e4;
+var BIG_MODELS = [
+  /^qwen3:8b\b/i,
+  /^qwen2\.5:7b-instruct\b/i,
+  /^qwen2\.5:7b\b/i
+];
+var SMALL_MODELS = [
+  /^qwen3:4b-instruct/i,
+  /^qwen3:4b\b/i,
+  /^qwen2\.5:(3|4)b/i,
+  /^gemma3:(1|4)b/i,
+  /^llama3\.2:(1|3)b/i,
+  /^qwen2\.5:(0\.5|1\.5)b/i,
+  /^gemma2:2b/i,
+  /^phi/i,
+  /^qwen:/i
+];
+function parseMeminfo(text) {
+  const map = {};
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const m = line.match(/^([A-Za-z0-9_()]+):\s+(\d+)\s*kB/i);
+    if (m) map[m[1]] = Number(m[2]);
+  }
+  const toGiB = (kib) => Number.isFinite(kib) ? Math.round(kib / (1024 * 1024) * 100) / 100 : null;
+  const totalGiB = toGiB(map.MemTotal);
+  const availGiB = toGiB(map.MemAvailable ?? map.MemFree);
+  const swapTotalGiB = toGiB(map.SwapTotal);
+  const swapFreeGiB = toGiB(map.SwapFree);
+  const swapUsedGiB = swapTotalGiB != null && swapFreeGiB != null ? Math.max(0, Math.round((swapTotalGiB - swapFreeGiB) * 100) / 100) : null;
+  return { totalGiB, availGiB, swapTotalGiB, swapUsedGiB };
+}
+function readSystemMemory(path = "/proc/meminfo") {
+  try {
+    return parseMeminfo(readFileSync(path, "utf8"));
+  } catch {
+    return { totalGiB: null, availGiB: null, swapTotalGiB: null, swapUsedGiB: null };
+  }
+}
+function pickByPatterns(names, patterns) {
+  const list = (names || []).filter((n) => typeof n === "string");
+  for (const re of patterns) {
+    const hit = list.find((n) => re.test(n));
+    if (hit) return hit;
+  }
+  return "";
+}
+function chooseBrain({ names = [], smarter = false, availGiB = null, forcedModel = "" } = {}) {
+  const list = (names || []).filter((n) => typeof n === "string");
+  const smallModel = forcedModel && list.includes(forcedModel) ? forcedModel : pickByPatterns(list, SMALL_MODELS);
+  const bigModel = pickByPatterns(list, BIG_MODELS);
+  if (availGiB != null && availGiB < UNLOAD_AVAIL_GIB) {
+    return {
+      model: "",
+      tier: "unloaded",
+      smallModel,
+      bigModel,
+      fallbackReason: "memory-pressure",
+      shouldUnload: true
+    };
+  }
+  if (smarter && bigModel) {
+    if (availGiB == null || availGiB >= BIG_MODEL_MIN_AVAIL_GIB) {
+      return {
+        model: bigModel,
+        tier: "big",
+        smallModel,
+        bigModel,
+        fallbackReason: "",
+        shouldUnload: false
+      };
+    }
+    return {
+      model: smallModel,
+      tier: "small",
+      smallModel,
+      bigModel,
+      fallbackReason: "low-memory",
+      shouldUnload: false
+    };
+  }
+  return {
+    model: smallModel,
+    tier: "small",
+    smallModel,
+    bigModel,
+    fallbackReason: smarter && !bigModel ? "no-big-model" : "",
+    shouldUnload: false
+  };
+}
+function stripThinking(text) {
+  return String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<think>[\s\S]*$/gi, "").trim();
+}
+
 // server/tyrone-memory.mjs
-import { existsSync, readFileSync, renameSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync as readFileSync2, renameSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 var MAX_FACTS = 100;
 function looksSensitive(text) {
@@ -610,7 +724,7 @@ function createMemory(dataDir) {
   let data = { v: 1, auto: true, facts: [], learnedTurns: 0 };
   try {
     if (existsSync(file)) {
-      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      const parsed = JSON.parse(readFileSync2(file, "utf8"));
       if (parsed && parsed.v === 1) data = { ...data, ...parsed, facts: Array.isArray(parsed.facts) ? parsed.facts : [] };
     }
   } catch {
@@ -690,7 +804,33 @@ function createMemory(dataDir) {
     save();
     return data.learnedTurns % 3 === 0;
   }
-  return { add, forget, removeId, clear, setAuto, summary, forQuestion, shouldLearn, get auto() {
+  function cleanup(maxFacts = 50) {
+    const seen = /* @__PURE__ */ new Set();
+    const kept = [];
+    let removed = 0;
+    for (let i2 = data.facts.length - 1; i2 >= 0; i2 -= 1) {
+      const f = data.facts[i2];
+      const text = cleanFact(f?.text || "");
+      const key = norm(text);
+      if (!text || text.length < 3 || looksSensitive(text) || seen.has(key)) {
+        removed += 1;
+        continue;
+      }
+      seen.add(key);
+      kept.push({ ...f, text });
+      if (kept.length >= maxFacts) {
+        removed += i2;
+        break;
+      }
+    }
+    kept.reverse();
+    if (removed > 0 || kept.length !== data.facts.length) {
+      data.facts = kept;
+      save();
+    }
+    return { ok: true, count: data.facts.length, removed };
+  }
+  return { add, forget, removeId, clear, setAuto, summary, forQuestion, shouldLearn, cleanup, get auto() {
     return data.auto !== false;
   } };
 }
@@ -727,6 +867,8 @@ function stripTyronePrefix(text) {
 function systemPrompt(mouth = "salty") {
   return [
     "You are Tyrone, a chat helper for two friends who watch jam band shows together.",
+    "Justin and Matt listen to jam bands, including Goose, Phish, Grateful Dead, Billy Strings, Pigeons Playing Ping Pong, Umphreys McGee, Widespread Panic, and Trey Anastasio Band. These bands are real. Never say one of them is not a band or does not exist.",
+    "If you were not given setlist facts or notes for a show question, say you do not know or are not sure. Do not deny the band or invent a setlist.",
     "Talk bold, cool, and swaggering, with emphatic, confident movie-tough-guy delivery. Be candid and funny.",
     "You are not any real person or actor: never name or claim to be one, and never quote famous movie lines.",
     mouth === "clean" ? "Keep it clean: no profanity, no slurs." : "You may curse freely and be crude and funny, but never use slurs, never aim hate at any group of people, and never make sexual comments about real people.",
@@ -747,7 +889,7 @@ function memoryCommandSafe(question) {
     return null;
   }
 }
-function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollama_ollama_1:11434", fetchImpl = fetch, timeoutMs = 12e4, forcedModel = process.env.EYES_TYRONE_MODEL || "", memory = null, lookup = null } = {}) {
+function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollama_ollama_1:11434", fetchImpl = fetch, timeoutMs = 12e4, bigTimeoutMs = BIG_MODEL_TIMEOUT_MS, forcedModel = process.env.EYES_TYRONE_MODEL || "", memory = null, lookup = null, kiwixLookup = null, kiwixCheck = null, getSettings = () => ({ smarter: false, wikipedia: true, kiwixUrl: "" }), readMem = readSystemMemory } = {}) {
   let busy = false;
   async function call(path, body, ms) {
     const controller = new AbortController();
@@ -765,14 +907,85 @@ function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollam
       clearTimeout(timer);
     }
   }
+  let lastAnswer = null;
+  let lastLoadedModel = "";
+  async function unload(modelName = "") {
+    const targets = /* @__PURE__ */ new Set();
+    if (modelName) targets.add(modelName);
+    if (lastLoadedModel) targets.add(lastLoadedModel);
+    try {
+      const ps = await call("/api/ps", null, 3e3);
+      for (const m of ps?.models || []) {
+        const n = m?.name || m?.model;
+        if (n) targets.add(n);
+      }
+    } catch {
+    }
+    let unloaded = 0;
+    for (const m of targets) {
+      try {
+        await call("/api/generate", { model: m, prompt: "", keep_alive: 0, stream: false }, 5e3);
+        unloaded += 1;
+      } catch {
+      }
+    }
+    lastLoadedModel = "";
+    warmAt = 0;
+    return { ok: true, unloaded };
+  }
+  async function checkMemoryPressure() {
+    const mem = readMem();
+    if (mem.availGiB != null && mem.availGiB < UNLOAD_AVAIL_GIB) {
+      const res = await unload();
+      return { pressure: true, availGiB: mem.availGiB, unloaded: res.unloaded };
+    }
+    return { pressure: false, availGiB: mem.availGiB, unloaded: 0 };
+  }
   async function status() {
+    const settings = getSettings() || { smarter: false, wikipedia: true, kiwixUrl: "" };
+    const mem = readMem();
+    let kiwix = null;
+    if (kiwixCheck) {
+      try {
+        kiwix = await kiwixCheck(settings);
+      } catch {
+        kiwix = null;
+      }
+    }
     try {
       const tags = await call("/api/tags", null, 4e3);
       const names = (tags?.models || []).map((m) => m.name || m.model);
-      const model = pickModel(names, forcedModel);
-      return { ok: true, ollama: true, model, models: names.length };
+      const choice = chooseBrain({ names, smarter: Boolean(settings.smarter), availGiB: mem.availGiB, forcedModel });
+      const model = choice.model || choice.smallModel || pickModel(names, forcedModel);
+      return {
+        ok: true,
+        ollama: true,
+        model,
+        smallModel: choice.smallModel,
+        bigModel: choice.bigModel,
+        tier: choice.tier,
+        fallbackReason: choice.fallbackReason,
+        models: names.length,
+        availGiB: mem.availGiB,
+        swapUsedGiB: mem.swapUsedGiB,
+        settings,
+        kiwix,
+        lastAnswer
+      };
     } catch {
-      return { ok: true, ollama: false, model: "" };
+      return {
+        ok: true,
+        ollama: false,
+        model: "",
+        smallModel: "",
+        bigModel: "",
+        tier: "none",
+        availGiB: mem.availGiB,
+        swapUsedGiB: mem.swapUsedGiB,
+        settings,
+        kiwix,
+        lastAnswer
+      };
     }
   }
   const jobs = /* @__PURE__ */ new Map();
@@ -792,13 +1005,16 @@ function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollam
     return TYRONE_PREFIX + "Sorry, I could not reach the local AI on the Umbrel. Try again in a minute.";
   }
   async function warm() {
+    const pressure = await checkMemoryPressure();
+    if (pressure.pressure) return { ok: false, reason: "memory", availGiB: pressure.availGiB };
     const st = await status();
     if (!st.ollama || !st.model) return { ok: false, reason: st.ollama ? "no-model" : "no-ollama" };
-    if (Date.now() - warmAt < 6e4) return { ok: true, warm: true, model: st.model };
+    if (Date.now() - warmAt < 6e4 && lastLoadedModel === st.model) return { ok: true, warm: true, model: st.model, tier: st.tier };
     warmAt = Date.now();
     try {
       await call("/api/generate", { model: st.model, prompt: "", keep_alive: "5m", stream: false }, 12e4);
-      return { ok: true, warm: true, model: st.model };
+      lastLoadedModel = st.model;
+      return { ok: true, warm: true, model: st.model, tier: st.tier };
     } catch (error) {
       const reason = reasonFor(error);
       console.error("tyrone warm-up failed:", reason, String(error?.message || error).slice(0, 200));
@@ -902,6 +1118,12 @@ function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollam
     try {
       const command = memory ? memoryCommandSafe(question) : null;
       if (command) return handleMemory(command);
+      const startedAt = Date.now();
+      const pressure = await checkMemoryPressure();
+      if (pressure.pressure) {
+        lastAnswer = { at: Date.now(), model: "", tier: "unloaded", source: "none", fallbackReason: "memory-pressure", ms: Date.now() - startedAt };
+        return { ok: false, reason: "memory", text: failureText("memory") };
+      }
       const st = await status();
       if (!st.ollama) {
         console.error("tyrone: Ollama unreachable");
@@ -911,6 +1133,7 @@ function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollam
         console.error("tyrone: no small model");
         return { ok: false, noModel: true, reason: "no-model", text: failureText("no-model") };
       }
+      const settings = st.settings || { smarter: false, wikipedia: true, kiwixUrl: "" };
       const messages = [{ role: "system", content: systemPrompt(mouth === "clean" ? "clean" : "salty") }];
       const ctx = cleanMessages(context);
       const lastReplies = ctx.filter((m) => m.who === "Tyrone" || (m.text.startsWith(TYRONE_PREFIX) || m.text.startsWith(TYRONE_PREFIX_OLD))).slice(-2);
@@ -919,45 +1142,80 @@ function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollam
       if (typeof notes === "string" && notes.trim()) messages.push({ role: "system", content: "Tyrone notes (saved on the Umbrel):\n" + notes.trim().slice(0, 1200) });
       const remembered = memory ? memory.forQuestion(question) : "";
       if (remembered) messages.push({ role: "system", content: "Things you remember about Justin and Matt:\n" + remembered });
+      let source = "none";
       if (lookup) {
         try {
           const found = await lookup(question, notes);
-          if (found) messages.push({ role: "system", content: "Setlist lookup (use this date in the answer):\n" + found });
+          if (found) {
+            source = "setlist";
+            messages.push({ role: "system", content: "Setlist lookup (use this date in the answer):\n" + found });
+          }
+        } catch {
+        }
+      }
+      if (source === "none" && settings.wikipedia !== false && kiwixLookup) {
+        try {
+          const wiki = await kiwixLookup(question, settings);
+          if (wiki?.found && wiki.text) {
+            source = "wikipedia";
+            messages.push({ role: "system", content: "Wikipedia snippets from Kiwix (answer ONLY from these snippets; if they do not answer the question, say you do not know in your own words, keeping your voice):\n" + wiki.text });
+          }
         } catch {
         }
       }
       messages.push({ role: "user", content: String(question || "").replace(/@tyrone/gi, "").trim().slice(0, 1e3) || "Hello Tyrone!" });
+      let usedModel = st.model;
+      let usedTier = st.tier || "small";
+      let fallbackReason = st.fallbackReason || "";
+      const runChat = (modelName, ms) => call("/api/chat", {
+        model: modelName,
+        messages,
+        stream: false,
+        keep_alive: "5m",
+        think: false,
+        options: { num_ctx: 2048, num_predict: 120, temperature: 0.9, repeat_penalty: 1.15 }
+      }, ms);
       let out;
       try {
-        out = await call("/api/chat", {
-          model: st.model,
-          messages,
-          stream: false,
-          keep_alive: "5m",
-          think: false,
-          options: { num_ctx: 2048, num_predict: 120, temperature: 0.9, repeat_penalty: 1.15 }
-        }, timeoutMs);
+        out = await runChat(usedModel, usedTier === "big" ? Math.min(timeoutMs, bigTimeoutMs) : timeoutMs);
+        lastLoadedModel = usedModel;
       } catch (error) {
         const reason = reasonFor(error);
-        console.error("tyrone answer failed:", reason, String(error?.message || error).slice(0, 200));
-        return { ok: false, timeout: reason === "timeout", reason, text: failureText(reason) };
+        if (usedTier === "big" && st.smallModel && st.smallModel !== usedModel) {
+          console.error("tyrone big model failed, falling back to 4B:", reason);
+          try {
+            usedModel = st.smallModel;
+            usedTier = "small";
+            fallbackReason = reason === "timeout" ? "timeout" : "big-failed";
+            out = await runChat(usedModel, timeoutMs);
+            lastLoadedModel = usedModel;
+          } catch (err2) {
+            const r2 = reasonFor(err2);
+            console.error("tyrone fallback answer failed:", r2, String(err2?.message || err2).slice(0, 200));
+            return { ok: false, timeout: r2 === "timeout", reason: r2, text: failureText(r2) };
+          }
+        } else {
+          console.error("tyrone answer failed:", reason, String(error?.message || error).slice(0, 200));
+          return { ok: false, timeout: reason === "timeout", reason, text: failureText(reason) };
+        }
       }
-      let text = stripTyronePrefix(String(out?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim());
+      let text = stripTyronePrefix(stripThinking(String(out?.message?.content || "")).trim());
       if (!text) return { ok: false, text: TYRONE_PREFIX + "Hmm, I couldn't come up with anything. Try asking another way." };
       if (text.length > 700) text = text.slice(0, 700).trim() + "\u2026";
+      lastAnswer = { at: Date.now(), model: usedModel, tier: usedTier, source, fallbackReason, ms: Date.now() - startedAt };
       void learnFrom(question, context);
-      return { ok: true, model: st.model, text: TYRONE_PREFIX + text };
+      return { ok: true, model: usedModel, tier: usedTier, source, fallbackReason, text: TYRONE_PREFIX + text };
     } finally {
       busy = false;
     }
   }
-  return { status, ask: enqueue, warm, startJob, jobResult, queuedCount, get busy() {
+  return { status, ask: enqueue, warm, unload, checkMemoryPressure, startJob, jobResult, queuedCount, get busy() {
     return busy;
   } };
 }
 
 // server/tyrone-notes.mjs
-import { existsSync as existsSync2, readFileSync as readFileSync2, renameSync as renameSync2, writeFileSync as writeFileSync2, chmodSync as chmodSync2 } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync3, renameSync as renameSync2, writeFileSync as writeFileSync2, chmodSync as chmodSync2 } from "node:fs";
 import { join as join2 } from "node:path";
 var MAX_BANDS = 6;
 function cleanBand(value) {
@@ -970,12 +1228,12 @@ function setlistFromText(text) {
   if (songs.length < 4) return [];
   return songs.slice(0, 18);
 }
-function createNotes(dataDir, { fetchImpl = fetch, now = () => /* @__PURE__ */ new Date() } = {}) {
+function createNotes(dataDir, { fetchImpl = fetch, now = () => /* @__PURE__ */ new Date(), onNightlyCleanup = null } = {}) {
   const file = join2(dataDir, "tyrone-notes.json");
   let data = { v: 1, bands: {}, notes: [], updatedAt: 0, lastNight: "" };
   try {
     if (existsSync2(file)) {
-      const parsed = JSON.parse(readFileSync2(file, "utf8"));
+      const parsed = JSON.parse(readFileSync3(file, "utf8"));
       if (parsed && parsed.v === 1) data = { ...data, ...parsed };
     }
   } catch {
@@ -1023,6 +1281,10 @@ function createNotes(dataDir, { fetchImpl = fetch, now = () => /* @__PURE__ */ n
   }
   let refreshing = null;
   async function refresh() {
+    try {
+      onNightlyCleanup?.();
+    } catch {
+    }
     if (refreshing) return refreshing;
     refreshing = (async () => {
       const bands = topBands();
@@ -1103,7 +1365,15 @@ function normSong(text) {
 }
 function looksLikeSetlistQuestion(question) {
   const q = String(question || "");
-  return /\b(last time|last played|when did|when was|setlist|played)\b/i.test(q) && /\b(play|played|setlist|song)\b/i.test(q);
+  if (/\b(last time|last played|when did|when was|setlist|played|play count|how many times)\b/i.test(q)) return true;
+  if (/\b(latest|last|recent|newest)\s+(goose\s+|phish\s+)?(show|concert|gig|set)\b/i.test(q)) return true;
+  if (/\bwhat did (they|goose|phish) (play|cover)\b/i.test(q)) return true;
+  if (/\b(they|goose|phish) (play|played|cover|covered)\b/i.test(q)) return true;
+  return false;
+}
+function wantsLatestShow(question) {
+  const q = String(question || "");
+  return /\b(latest|last|recent|newest)\b/i.test(q) && /\b(show|concert|gig|set|played|play|cover|covered)\b/i.test(q) && !/\blast time\b/i.test(q);
 }
 function songFromQuestion(question) {
   const q = String(question || "").replace(/@tyrone/ig, " ").replace(/[?!.]+$/g, "").trim();
@@ -1116,6 +1386,9 @@ function bandFromQuestion(question) {
   if (/\bgoose\b/.test(q)) return "goose";
   if (/\bphish\b/.test(q)) return "phish";
   if (/umphrey/.test(q)) return "umphreys";
+  if (/grateful dead/.test(q)) return "Grateful Dead";
+  if (/billy strings/.test(q)) return "Billy Strings";
+  if (/pigeons playing ping pong|\bpppp\b/.test(q)) return "Pigeons Playing Ping Pong";
   return "";
 }
 async function gooseLastPlayed(song, fetchImpl) {
@@ -1148,10 +1421,69 @@ function notesSongHit(question, notesText) {
   }
   return "";
 }
+async function gooseLatestShow(fetchImpl) {
+  const res = await fetchImpl("https://elgoose.net/api/v2/setlists.json?order_by=showdate&direction=desc&limit=250", { signal: AbortSignal.timeout(12e3) });
+  if (!res.ok) return "";
+  const json = await res.json();
+  const rows = Array.isArray(json?.data) ? json.data : [];
+  if (!rows.length) return "";
+  const latest = rows[0].showdate;
+  const songs = rows.filter((row) => row.showdate === latest);
+  const names = songs.map((row) => row.songname).filter(Boolean);
+  if (!names.length) return "";
+  const where = [songs[0].venuename, songs[0].city, songs[0].state].filter(Boolean).join(", ");
+  return "Goose latest show with a setlist: " + latest + (where ? " at " + where : "") + ". They played: " + names.join(", ") + ". Source: elgoose.net.";
+}
+async function setlistFmLatestShow(band, key, fetchImpl) {
+  if (!band) return "";
+  const search = await fetchImpl("https://api.setlist.fm/rest/1.0/search/artists?artistName=" + encodeURIComponent(band) + "&sort=relevance", { headers: { "x-api-key": key, Accept: "application/json" }, signal: AbortSignal.timeout(12e3) });
+  if (!search.ok) return "";
+  const found = await search.json();
+  const artist = Array.isArray(found?.artist) ? found.artist[0] : null;
+  if (!artist?.mbid) return "";
+  const page = await fetchImpl("https://api.setlist.fm/rest/1.0/artist/" + encodeURIComponent(artist.mbid) + "/setlists?p=1", { headers: { "x-api-key": key, Accept: "application/json" }, signal: AbortSignal.timeout(12e3) });
+  if (!page.ok) return "";
+  const json = await page.json();
+  const lists = Array.isArray(json?.setlist) ? json.setlist : [];
+  const row = lists.find((item) => (item?.sets?.set || []).some((set) => (set.song || []).length)) || lists[0];
+  if (!row) return "";
+  const songs = [];
+  for (const set of row?.sets?.set || []) for (const song of set.song || []) if (song?.name) songs.push(song.name);
+  const parts = String(row.eventDate || "").split("-");
+  const date = parts.length === 3 ? parts[2] + "-" + parts[1] + "-" + parts[0] : row.eventDate;
+  const venue = row.venue || {};
+  const where = [venue.name, venue.city?.name, venue.city?.state].filter(Boolean).join(", ");
+  const who = artist.name || band;
+  if (!songs.length) return who + " latest listed show: " + date + (where ? " at " + where : "") + ". No song list was posted. Source: setlist.fm.";
+  return who + " latest show: " + date + (where ? " at " + where : "") + ". They played: " + songs.join(", ") + ". Source: setlist.fm.";
+}
 async function lookupSetlist(question, { fetchImpl = fetch, notesText = "", setlistKey = "", phishKey = "" } = {}) {
   if (!looksLikeSetlistQuestion(question)) return "";
-  const song = songFromQuestion(question);
   const band = bandFromQuestion(question);
+  if (wantsLatestShow(question)) {
+    if (band === "goose" || !band && /\bgoose\b/i.test(question)) {
+      try {
+        const hit = await gooseLatestShow(fetchImpl);
+        if (hit) return hit;
+      } catch (error) {
+        console.error("tyrone latest goose lookup failed:", String(error?.message || error).slice(0, 140));
+      }
+    }
+    if (band && band !== "goose" && (setlistKey || band === "phish" && phishKey)) {
+      try {
+        const hit = await setlistFmLatestShow(band === "phish" ? "Phish" : band, setlistKey, fetchImpl);
+        if (hit) return hit;
+      } catch (error) {
+        console.error("tyrone latest setlist lookup failed:", String(error?.message || error).slice(0, 140));
+      }
+    }
+    if (!band && notesText) {
+      const line = String(notesText).split(/\n/).find((item) => /setlist/i.test(item));
+      if (line) return "From Tyrone notes: " + line.trim().slice(0, 400);
+    }
+    return "";
+  }
+  const song = songFromQuestion(question);
   if (band === "phish" && song && phishKey) {
     try {
       const hit = await phishLastPlayed(song, phishKey, fetchImpl);
@@ -1221,9 +1553,138 @@ async function setlistFmLastPlayed(question, song, key, fetchImpl) {
   return artist + " last played " + song + " on " + date + (where ? " at " + where : "") + ". Source: setlist.fm.";
 }
 
+// server/tyrone-kiwix.mjs
+var DEFAULT_KIWIX_CANDIDATES = [
+  "http://kiwix_web_1:8080",
+  "http://kiwix_app_1:8080",
+  "http://host.docker.internal:8898"
+];
+var KIWIX_INSTALL_HINT = "Install Kiwix from the App Store to give Tyrone Wikipedia";
+function decodeHtml(text) {
+  return String(text || "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&#(d+);/g, (_, n) => {
+    const code = Number(n);
+    return Number.isFinite(code) && code >= 32 && code < 1114111 ? String.fromCodePoint(code) : " ";
+  });
+}
+function stripTags(html) {
+  return decodeHtml(String(html || "").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+function cleanKiwixUrl(raw) {
+  const s = String(raw || "").trim().replace(/\/+$/, "");
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+    return u.origin + u.pathname.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+function looksLikeFactualQuestion(question) {
+  const q = String(question || "").replace(/@tyrone\b[:,]?\s*/ig, " ").replace(/^(?:(?:hey|yo|ok|no|yes|well|thanks|lol)[,!]?\s+)?tyrone\b[,!?:.\s]*/i, "").trim();
+  if (q.length < 4) return false;
+  if (/^(hi|hello|hey|yo|sup|what'?s up|how are you|thanks|thank you|good morning|good night|tell me a joke|make me laugh|remember|forget)\b/i.test(q)) return false;
+  if (/^(who|what|when|where|why|how|which|tell me about|explain|define|is |are |was |were |did |does |do |can you explain|history of|meaning of)\b/i.test(q)) return true;
+  if (/\?$/.test(q) && q.split(/\s+/).length >= 3) return true;
+  return false;
+}
+function extractKiwixQuery(question) {
+  let q = String(question || "").replace(/@tyrone\b[:,]?\s*/ig, " ").replace(/\btyrone\b[,!?:.]*/ig, " ").replace(/[?!.]+$/g, "").trim();
+  q = q.replace(/^(?:please\s+)?(?:tell me about|can you tell me about|explain|define|what is the|what is a|what is|what was the|what was a|what was|what are the|what are|who is the|who is|who was the|who was|who were|where is the|where is|when was the|when was|when did|why is|why did|how does|how did|how do|history of the|history of)\s+/i, "");
+  q = q.replace(/\b(?:please|thanks|thank you|right now|in real life)\b/ig, " ");
+  q = q.replace(/[^\p{L}\p{N}' -]+/gu, " ").replace(/\s+/g, " ").trim();
+  const words = q.split(" ").filter(Boolean).slice(0, 6);
+  return words.join(" ").slice(0, 80);
+}
+function parseKiwixSnippets(body, contentType = "", maxSnippets = 3) {
+  const out = [];
+  if (contentType.includes("json") || String(body || "").trim().startsWith("{") || String(body || "").trim().startsWith("[")) {
+    try {
+      const json = JSON.parse(body);
+      const rows = Array.isArray(json) ? json : Array.isArray(json?.results) ? json.results : Array.isArray(json?.items) ? json.items : [];
+      for (const row of rows) {
+        if (out.length >= maxSnippets) break;
+        const title = stripTags(row?.title || row?.label || "");
+        const snippet = stripTags(row?.snippet || row?.extract || row?.summary || row?.text || "");
+        if (!title && !snippet) continue;
+        out.push({ title: title.slice(0, 100), snippet: snippet.slice(0, 260) });
+      }
+      if (out.length) return out;
+    } catch {
+    }
+  }
+  const html = String(body || "");
+  const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+  let m;
+  while ((m = liRe.exec(html)) && out.length < maxSnippets) {
+    const block = m[1];
+    const linkMatch = block.match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkMatch) continue;
+    const title = stripTags(linkMatch[1]);
+    if (!title || /^(previous|next|\d+|home|random)$/i.test(title)) continue;
+    const citeMatch = block.match(/<(?:cite|p|div|span)[^>]*>([\s\S]*?)<\/(?:cite|p|div|span)>/i);
+    const rest = citeMatch ? stripTags(citeMatch[1]) : stripTags(block.replace(linkMatch[0], ""));
+    const snippet = rest.slice(0, 260);
+    if (!snippet && title.length < 3) continue;
+    out.push({ title: title.slice(0, 100), snippet });
+  }
+  return out;
+}
+async function detectKiwix({ configuredUrl = "", envUrl = process.env.EYES_KIWIX_URL || "", fetchImpl = fetch, timeoutMs = 2500 } = {}) {
+  const candidates = [];
+  for (const raw of [configuredUrl, envUrl, ...DEFAULT_KIWIX_CANDIDATES]) {
+    const clean2 = cleanKiwixUrl(raw);
+    if (clean2 && !candidates.includes(clean2)) candidates.push(clean2);
+  }
+  for (const url of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchImpl(url + "/catalog/v2/entries?count=3", { signal: controller.signal });
+      if (res.ok) {
+        const text = await res.text();
+        const books = (text.match(/<entry\b/gi) || []).length;
+        return { ok: true, installed: true, url, books, message: books ? `Kiwix connected (${books} book${books === 1 ? "" : "s"} ready)` : "Kiwix connected (add a Wikipedia .zim file in Umbrel Downloads)" };
+      }
+      const root = await fetchImpl(url + "/", { signal: controller.signal });
+      if (root.ok) {
+        return { ok: true, installed: true, url, books: 0, message: "Kiwix connected" };
+      }
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { ok: false, installed: false, url: cleanKiwixUrl(configuredUrl) || "", books: 0, message: KIWIX_INSTALL_HINT };
+}
+async function lookupKiwix(question, { configuredUrl = "", envUrl = process.env.EYES_KIWIX_URL || "", fetchImpl = fetch, timeoutMs = 5e3 } = {}) {
+  if (!looksLikeFactualQuestion(question)) return null;
+  const query = extractKiwixQuery(question);
+  if (!query || query.length < 2) return null;
+  const detected = await detectKiwix({ configuredUrl, envUrl, fetchImpl, timeoutMs: Math.min(2500, timeoutMs) });
+  if (!detected.installed || !detected.url) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const searchUrl = detected.url + "/search?pattern=" + encodeURIComponent(query) + "&pageLength=3";
+    const res = await fetchImpl(searchUrl, { signal: controller.signal });
+    if (!res.ok) return null;
+    const body = await res.text();
+    const ct = res.headers?.get?.("content-type") || "";
+    const snippets = parseKiwixSnippets(body, ct, 3);
+    if (!snippets.length) return null;
+    const text = snippets.map((s, idx) => `${idx + 1}. ${s.title}${s.snippet ? ": " + s.snippet : ""}`).join("\n").slice(0, 900);
+    return { found: true, query, url: detected.url, snippets, text };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // server/media-core.mjs
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, readFileSync as readFileSync3, renameSync as renameSync3, statSync, statfsSync, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, readFileSync as readFileSync4, renameSync as renameSync3, statSync, statfsSync, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
 var MAX_UPLOAD = 10 * 1024 * 1024 * 1024;
 var MAX_AGE_MS = 24 * 60 * 60 * 1e3;
@@ -1257,7 +1718,7 @@ function createMediaStore(dataDir, { now = () => Date.now(), freeBytes, maxAgeMs
   const tickets = /* @__PURE__ */ new Map();
   let index = {};
   try {
-    index = JSON.parse(readFileSync3(indexFile, "utf8")) || {};
+    index = JSON.parse(readFileSync4(indexFile, "utf8")) || {};
   } catch {
     index = {};
   }
@@ -1449,7 +1910,7 @@ function createMediaStore(dataDir, { now = () => Date.now(), freeBytes, maxAgeMs
 
 // server/photo-core.mjs
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { createReadStream as createReadStream2, createWriteStream as createWriteStream2, existsSync as existsSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync4, renameSync as renameSync4, statSync as statSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { createReadStream as createReadStream2, createWriteStream as createWriteStream2, existsSync as existsSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync5, renameSync as renameSync4, statSync as statSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join4 } from "node:path";
 var MAX_PHOTO_BYTES = 22e5;
 var PHOTO_ID = /^[0-9a-f]{32}$/;
@@ -1459,7 +1920,7 @@ function createPhotoStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {}
   const tickets = /* @__PURE__ */ new Map();
   let index = {};
   try {
-    index = JSON.parse(readFileSync4(indexFile, "utf8")) || {};
+    index = JSON.parse(readFileSync5(indexFile, "utf8")) || {};
   } catch {
     index = {};
   }
@@ -1586,7 +2047,7 @@ function createPhotoStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {}
 
 // server/file-core.mjs
 import { randomBytes as randomBytes4 } from "node:crypto";
-import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync5, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync6, renameSync as renameSync5, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { join as join5 } from "node:path";
 var MAX_FILE_BYTES = 525e5;
 var FILE_ID = /^[0-9a-f]{32}$/;
@@ -1596,7 +2057,7 @@ function createFileStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {})
   const tickets = /* @__PURE__ */ new Map();
   let index = {};
   try {
-    index = JSON.parse(readFileSync5(indexFile, "utf8")) || {};
+    index = JSON.parse(readFileSync6(indexFile, "utf8")) || {};
   } catch {
     index = {};
   }
@@ -1722,7 +2183,7 @@ function createFileStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {})
 }
 
 // server/songfacts-core.mjs
-import { chmodSync as chmodSync3, existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync6, renameSync as renameSync6, unlinkSync as unlinkSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync7, renameSync as renameSync6, unlinkSync as unlinkSync4, writeFileSync as writeFileSync6 } from "node:fs";
 import { join as join6 } from "node:path";
 var SETLIST_BASE = "https://api.setlist.fm/rest/1.0";
 var MB_BASE = "https://musicbrainz.org/ws/2";
@@ -1866,7 +2327,7 @@ function createSongFactsService({
   let mbLastAt = 0;
   function loadDiskCache() {
     try {
-      const raw = JSON.parse(readFileSync6(cacheFile, "utf8"));
+      const raw = JSON.parse(readFileSync7(cacheFile, "utf8"));
       if (raw && typeof raw === "object") {
         const now = Date.now();
         for (const [k, v] of Object.entries(raw)) {
@@ -1910,7 +2371,7 @@ function createSongFactsService({
   }
   function readApiKey() {
     try {
-      const parsed = JSON.parse(readFileSync6(keyFile, "utf8"));
+      const parsed = JSON.parse(readFileSync7(keyFile, "utf8"));
       return typeof parsed?.apiKey === "string" ? parsed.apiKey.trim() : "";
     } catch {
       return "";
@@ -2095,7 +2556,7 @@ function createSongFactsService({
 }
 
 // server/caretaker-core.mjs
-import { existsSync as existsSync6, readFileSync as readFileSync7, renameSync as renameSync7, writeFileSync as writeFileSync7, chmodSync as chmodSync4 } from "node:fs";
+import { existsSync as existsSync6, readFileSync as readFileSync8, renameSync as renameSync7, writeFileSync as writeFileSync7, chmodSync as chmodSync4 } from "node:fs";
 import { join as join7 } from "node:path";
 var MAX_INCIDENTS = 40;
 var ALERT_GAP_MS = 30 * 60 * 1e3;
@@ -2108,7 +2569,7 @@ function createCaretakerLog(dataDir, { now = () => Date.now() } = {}) {
   let data = { v: 1, owner: "", incidents: [], alerts: [], needsYou: {} };
   try {
     if (existsSync6(file)) {
-      const parsed = JSON.parse(readFileSync7(file, "utf8"));
+      const parsed = JSON.parse(readFileSync8(file, "utf8"));
       if (parsed && parsed.v === 1 && Array.isArray(parsed.incidents)) data = { ...data, ...parsed };
     }
   } catch {
@@ -4322,7 +4783,7 @@ function startPushServer({
   const memory = createMemory(dataDir);
   function readJsonKey(name) {
     try {
-      const parsed = JSON.parse(readFileSync8(join9(dataDir, name), "utf8"));
+      const parsed = JSON.parse(readFileSync9(join9(dataDir, name), "utf8"));
       return typeof parsed?.apiKey === "string" ? parsed.apiKey.trim() : "";
     } catch {
       return "";
@@ -4351,16 +4812,49 @@ function startPushServer({
     }
     return { ok: true, ...phishKeyStatus() };
   }
+  const tyroneSettingsFile = join9(dataDir, "tyrone-settings.json");
+  function readTyroneSettings() {
+    try {
+      const parsed = JSON.parse(readFileSync9(tyroneSettingsFile, "utf8"));
+      return {
+        smarter: parsed?.smarter === true,
+        wikipedia: parsed?.wikipedia !== false,
+        kiwixUrl: cleanKiwixUrl(parsed?.kiwixUrl || "")
+      };
+    } catch {
+      return { smarter: false, wikipedia: true, kiwixUrl: "" };
+    }
+  }
+  function saveTyroneSettings(patch) {
+    const prev = readTyroneSettings();
+    const next = {
+      smarter: typeof patch?.smarter === "boolean" ? patch.smarter : prev.smarter,
+      wikipedia: typeof patch?.wikipedia === "boolean" ? patch.wikipedia : prev.wikipedia,
+      kiwixUrl: typeof patch?.kiwixUrl === "string" ? cleanKiwixUrl(patch.kiwixUrl) : prev.kiwixUrl
+    };
+    const tmp = tyroneSettingsFile + ".tmp";
+    writeFileSync9(tmp, JSON.stringify(next), { mode: 384 });
+    chmodSync5(tmp, 384);
+    renameSync8(tmp, tyroneSettingsFile);
+    return next;
+  }
   const tyrone = createTyrone({
     memory,
+    getSettings: readTyroneSettings,
     lookup: (question, notesText) => lookupSetlist(question, {
       notesText: typeof notesText === "string" ? notesText : "",
       setlistKey: readJsonKey("setlist-key.json"),
       phishKey: readJsonKey("phish-key.json")
-    })
+    }),
+    kiwixLookup: (question, settings) => lookupKiwix(question, { configuredUrl: settings?.kiwixUrl || "" }),
+    kiwixCheck: (settings) => detectKiwix({ configuredUrl: settings?.kiwixUrl || "" })
   });
-  const notes = createNotes(dataDir);
+  const notes = createNotes(dataDir, { onNightlyCleanup: () => memory.cleanup(50) });
   notes.start();
+  const guardTimer = setInterval(() => {
+    void tyrone.checkMemoryPressure();
+  }, 3e4);
+  guardTimer.unref?.();
   const keyFile = join9(dataDir, "vapid.json");
   let subsLocked = false;
   const subsFile = join9(dataDir, "subscriptions.json");
@@ -4383,7 +4877,7 @@ function startPushServer({
   function load(file) {
     let text;
     try {
-      text = readFileSync8(file, "utf8");
+      text = readFileSync9(file, "utf8");
     } catch (error) {
       if (error.code === "ENOENT") return { missing: true };
       return { unreadable: true };
@@ -4597,7 +5091,7 @@ function startPushServer({
         return;
       }
       if (path !== "/push/caretaker" && path !== "/push/caretaker-owner") {
-        if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/tyrone", "/push/tyrone-status", "/push/tyrone-result", "/push/tyrone-warm", "/push/tyrone-notes", "/push/tyrone-notes-refresh", "/push/tyrone-memory", "/push/tyrone-memory-delete", "/push/tyrone-memory-clear", "/push/tyrone-memory-auto", "/push/phish-key", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
+        if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/tyrone", "/push/tyrone-status", "/push/tyrone-result", "/push/tyrone-warm", "/push/tyrone-settings", "/push/tyrone-notes", "/push/tyrone-notes-refresh", "/push/tyrone-memory", "/push/tyrone-memory-delete", "/push/tyrone-memory-clear", "/push/tyrone-memory-auto", "/push/phish-key", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
           reply(res, 404, { error: "not found" });
           return;
         }
@@ -4662,6 +5156,15 @@ function startPushServer({
       }
       if (path === "/push/tyrone-warm") {
         reply(res, 200, await tyrone.warm());
+        return;
+      }
+      if (path === "/push/tyrone-settings") {
+        if (input.action === "set") {
+          const saved = saveTyroneSettings(input);
+          reply(res, 200, { ok: true, settings: saved, ...await tyrone.status() });
+        } else {
+          reply(res, 200, { ok: true, settings: readTyroneSettings(), ...await tyrone.status() });
+        }
         return;
       }
       if (path === "/push/tyrone-result") {
