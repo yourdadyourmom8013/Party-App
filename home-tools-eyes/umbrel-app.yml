@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Jam Band Boy Band
-version: "3.4.0"
+version: "3.5.0"
 tagline: A private chat with a watch party, shared Live TV, band finder, and scenes
 description: >-
   Jam Band Boy Band (formerly "Eyes") is a private chat for two people with a shared watch party and Live TV.
@@ -27,6 +27,20 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
+  Version 3.5.0 (chat layout, edits, Tyrone voice, memory, and updates):
+  - Fixed the iPhone Home Screen bug where chat could open squashed into the top half, with the message bar in the middle.
+  - You can edit a message you sent. Press and hold it, or tap the three dots, then Edit. It shows "edited" and updates on the other phone.
+  - Tyrone answers when you start with his name, like "Tyrone, ..." or "hey Tyrone ...", not only @tyrone.
+  - Hold the microphone next to Send to talk to Tyrone. Tyrone can read replies out loud. Settings has "Tyrone talks out loud".
+  - Tyrone's label uses a bearded man icon. He thinks for himself, answers what was said, and admits when he is unsure in his own words.
+  - If Tyrone is busy, new questions wait in line instead of being turned away.
+  - Tyrone can remember short facts. Settings has "Tyrone's memory". Memories stay even when messages disappear.
+  - Tyrone can look up when Goose last played a song from elgoose.net, and can use setlist.fm or phish.net if you add a free key in Settings.
+  - Read receipts say who read the message, like "Read by Matt" or "Read by Matt, Tyrone".
+  - The other person's messages have their own color, and their name shows above the first message in a run.
+  - If a phone is still on an older copy, Boy Band updates it when it is safe. You can also nudge your friend to update.
+  - Tyrone answers in the background, so a slow first answer is less likely to drop.
+
   Version 3.4.0 (Show dates, newer shows, team colors, and Tyrone):
   - Every show in Find a show now has a date, like "Dec 31, 2026". It uses the show date from the title when there is one, otherwise the day it was posted.
   - Find a show finds recent shows again. It looks at more YouTube results, reads short dates like "11.21.26", and also looks for the newest Live Music Archive recordings, not only the most downloaded ones.

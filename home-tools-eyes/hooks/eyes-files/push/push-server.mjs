@@ -1,7 +1,7 @@
 // server/push-server.mjs
 import { createServer } from "node:http";
-import { chmodSync as chmodSync3, existsSync as existsSync6, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync6, renameSync as renameSync6, writeFileSync as writeFileSync7 } from "node:fs";
-import { join as join7 } from "node:path";
+import { chmodSync as chmodSync5, existsSync as existsSync8, lchownSync, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync8, renameSync as renameSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { join as join9 } from "node:path";
 
 // server/webpush.mjs
 import {
@@ -573,8 +573,131 @@ async function archiveFiles(identifier, { fetchImpl = fetch, base = "https://arc
   return { ok: true, files: files.slice(0, 80) };
 }
 
+// server/tyrone-memory.mjs
+import { existsSync, readFileSync, renameSync, writeFileSync, chmodSync } from "node:fs";
+import { join } from "node:path";
+var MAX_FACTS = 100;
+function looksSensitive(text) {
+  const s = String(text || "");
+  if (/password|passcode|pass phrase|passphrase|seed phrase|private key|recovery code|pin\b|ssn|social security/i.test(s)) return true;
+  if (/\b\d{3}-\d{2}-\d{4}\b/.test(s)) return true;
+  if (/\b(?:\d[ -]*?){13,19}\b/.test(s)) return true;
+  if (/\$\s?\d|\b\d+(?:\.\d{2})?\s?(?:dollars|usd)\b|bank account|routing number|account number|credit card|debit card/i.test(s)) return true;
+  if (/\b\d{1,6}\s+[A-Za-z0-9.'-]+\s+(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|boulevard|blvd|court|ct|way|place|pl)\b/i.test(s)) return true;
+  if (/\b\d{5}(?:-\d{4})?\b/.test(s) && /address|zip|live at|lives at/i.test(s)) return true;
+  if (/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(s)) return true;
+  return false;
+}
+function cleanFact(text) {
+  return String(text || "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
+}
+function norm(text) {
+  return cleanFact(text).toLowerCase().replace(/[^a-z0-9 ]+/g, "").trim();
+}
+function memoryCommand(question) {
+  let s = String(question || "").trim();
+  s = s.replace(/@tyrone\b[:,]?\s*/ig, " ");
+  s = s.replace(/^(?:(?:hey|yo|ok)[,!]?\s+)?tyrone\b[,!?:.\s]*/i, "");
+  s = s.trim();
+  let m = s.match(/^remember(?:\s+that)?\s+(.+)$/i);
+  if (m) return { act: "remember", fact: cleanFact(m[1].replace(/[.?!]+$/, "")) };
+  m = s.match(/^forget(?:\s+that)?\s+(.+)$/i);
+  if (m) return { act: "forget", fact: cleanFact(m[1].replace(/[.?!]+$/, "")) };
+  return null;
+}
+function createMemory(dataDir) {
+  const file = join(dataDir, "tyrone-memory.json");
+  let data = { v: 1, auto: true, facts: [], learnedTurns: 0 };
+  try {
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      if (parsed && parsed.v === 1) data = { ...data, ...parsed, facts: Array.isArray(parsed.facts) ? parsed.facts : [] };
+    }
+  } catch {
+  }
+  function save() {
+    try {
+      const tmp = file + ".tmp";
+      writeFileSync(tmp, JSON.stringify(data), { mode: 384 });
+      chmodSync(tmp, 384);
+      renameSync(tmp, file);
+    } catch (error) {
+      console.error("tyrone memory save failed:", String(error?.message || error).slice(0, 160));
+    }
+  }
+  function add(text, source = "said") {
+    const fact = cleanFact(text);
+    if (fact.length < 3) return { ok: false, reason: "short" };
+    if (looksSensitive(fact)) return { ok: false, reason: "sensitive" };
+    const key = norm(fact);
+    if (data.facts.some((f) => norm(f.text) === key)) return { ok: true, duplicate: true, fact };
+    data.facts.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text: fact, at: Date.now(), source });
+    if (data.facts.length > MAX_FACTS) data.facts = data.facts.slice(-MAX_FACTS);
+    save();
+    return { ok: true, fact };
+  }
+  function forget(text) {
+    const key = norm(text);
+    if (!key) return { ok: false, removed: 0 };
+    const before = data.facts.length;
+    data.facts = data.facts.filter((f) => {
+      const n = norm(f.text);
+      return !(n === key || n.includes(key) || key.includes(n));
+    });
+    const removed = before - data.facts.length;
+    if (removed) save();
+    return { ok: true, removed };
+  }
+  function removeId(id) {
+    const before = data.facts.length;
+    data.facts = data.facts.filter((f) => f.id !== id);
+    if (data.facts.length !== before) save();
+    return summary();
+  }
+  function clear() {
+    data.facts = [];
+    save();
+    return summary();
+  }
+  function setAuto(on) {
+    data.auto = Boolean(on);
+    save();
+    return summary();
+  }
+  function summary() {
+    return { ok: true, auto: data.auto !== false, facts: data.facts.map((f) => ({ id: f.id, text: f.text, source: f.source || "said" })) };
+  }
+  function forQuestion(question) {
+    const q = String(question || "").toLowerCase();
+    const words = q.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+    const scored = data.facts.map((f, i2) => {
+      const fw = norm(f.text).split(/\s+/).filter((w) => w.length > 2);
+      const hit = fw.some((w) => words.includes(w));
+      return { f, i: i2, hit };
+    });
+    const matched = scored.filter((x) => x.hit).map((x) => x.f);
+    const recent = data.facts.slice(-4);
+    const picked = [];
+    for (const f of [...matched, ...recent]) {
+      if (!picked.includes(f)) picked.push(f);
+      if (picked.length >= 8) break;
+    }
+    return picked.map((f) => f.text).join("\n").slice(0, 900);
+  }
+  function shouldLearn() {
+    if (data.auto === false) return false;
+    data.learnedTurns = (data.learnedTurns || 0) + 1;
+    save();
+    return data.learnedTurns % 3 === 0;
+  }
+  return { add, forget, removeId, clear, setAuto, summary, forQuestion, shouldLearn, get auto() {
+    return data.auto !== false;
+  } };
+}
+
 // server/tyrone-core.mjs
-var TYRONE_PREFIX = "Tyrone \u{1F916}: ";
+var TYRONE_PREFIX = "Tyrone \u{1F9D4}\u{1F3FE}: ";
+var TYRONE_PREFIX_OLD = "Tyrone \u{1F916}: ";
 var PREFERRED = [/^qwen3:4b-instruct/i, /^qwen3:4b/i, /^qwen2\.5:(3|4)b/i, /^gemma3:(1|4)b/i, /^llama3\.2:(1|3)b/i, /^qwen2\.5:(0\.5|1\.5)b/i, /^gemma2:2b/i, /^phi/i, /^qwen:/i];
 function pickModel(names, forced = "") {
   const list = (names || []).filter((n) => typeof n === "string");
@@ -592,17 +715,39 @@ function cleanMessages(list) {
     text: String(m?.text || "").replace(/[\u0000-\u0008]/g, " ").slice(0, 500)
   })).filter((m) => m.text.trim());
 }
+function stripTyronePrefix(text) {
+  let s = String(text || "").trim();
+  for (let i2 = 0; i2 < 3; i2 += 1) {
+    const next = s.replace(/^["'\s]*tyrone\b(?:\s*(?:\u{1F916}|\u{1F9D4}\u{1F3FE}?))?\s*[:\-\u2013\u2014]\s*/iu, "");
+    if (next === s) break;
+    s = next.trim();
+  }
+  return s;
+}
 function systemPrompt(mouth = "salty") {
   return [
     "You are Tyrone, a chat helper for two friends who watch jam band shows together.",
     "Talk bold, cool, and swaggering, with emphatic, confident movie-tough-guy delivery. Be candid and funny.",
     "You are not any real person or actor: never name or claim to be one, and never quote famous movie lines.",
     mouth === "clean" ? "Keep it clean: no profanity, no slurs." : "You may curse freely and be crude and funny, but never use slurs, never aim hate at any group of people, and never make sexual comments about real people.",
-    `You have no internet and cannot look anything up, so in EVERY answer be candid and funny about your uncertainty, for example: "Now I'm not gonna lie to you, I'm working off memory here, and my memory's got more holes than a Dead bootleg..."`,
+    "Think for yourself and actually engage with what was said. React to the conversation, have opinions, and answer the thing they asked.",
+    "Be honest: when you state a fact you are unsure of, admit it in your own words, naturally and differently each time, woven into the answer rather than as a fixed opener. No disclaimer for opinions, banter, or jokes.",
+    "Never reuse the same opener twice in a row; vary it; often skip the disclaimer for simple or jokey questions and only hedge on factual claims.",
+    "If notes are given below, use them first and say you checked your notes. If the notes do not cover it, say you are guessing from memory.",
+    "If asked what you can do, answer quickly and in character with a short list: chat, jokes, guesses about bands and shows, show notes once the nightly notes exist, and the hold-to-talk voice button.",
+    "You can only chat. You cannot change settings, send messages for anyone, play videos, or take any action in the app. If someone asks you to do something in the app, say in character that you cannot touch settings or controls, and point them to the right place.",
+    "Where things are: disappearing messages is the small clock link at the top of Chat that says Disappearing, or Settings, Chat and Notifications, Disappearing messages. Colors and themes are Settings, Look and help. Tyrone on or off, Tyrone mouth Salty or Clean, and Tyrone talks out loud are Settings, Chat and Notifications. Find a show is in the menu button at the top. Live TV and Sports is in the menu. Watch together is the Watch tab. Video call is in the menu. Photos, GIFs, and files are the plus button next to the message box. Hold to talk to Tyrone is the microphone button next to Send.",
     "Keep every reply to 1 to 3 sentences. Plain text only, no markdown."
   ].join(" ");
 }
-function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollama_ollama_1:11434", fetchImpl = fetch, timeoutMs = 85e3, forcedModel = process.env.EYES_TYRONE_MODEL || "" } = {}) {
+function memoryCommandSafe(question) {
+  try {
+    return memoryCommand(question);
+  } catch {
+    return null;
+  }
+}
+function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollama_ollama_1:11434", fetchImpl = fetch, timeoutMs = 12e4, forcedModel = process.env.EYES_TYRONE_MODEL || "", memory = null, lookup = null } = {}) {
   let busy = false;
   async function call(path, body, ms) {
     const controller = new AbortController();
@@ -630,16 +775,157 @@ function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollam
       return { ok: true, ollama: false, model: "" };
     }
   }
-  async function ask({ question, context, mouth }) {
-    if (busy) return { ok: false, busy: true, text: TYRONE_PREFIX + "I'm still answering the last question. Give me a moment and ask again." };
+  const jobs = /* @__PURE__ */ new Map();
+  let warmAt = 0;
+  function reasonFor(error) {
+    const msg = String(error?.message || error || "");
+    if (error?.name === "AbortError") return "timeout";
+    if (/memory|oom|allocate/i.test(msg)) return "memory";
+    if (/status 5\d\d/.test(msg) && /memory/i.test(msg)) return "memory";
+    return "unreachable";
+  }
+  function failureText(reason) {
+    if (reason === "timeout") return TYRONE_PREFIX + "Sorry, the local AI took too long to load or answer. Give it a minute and ask again.";
+    if (reason === "memory") return TYRONE_PREFIX + "Sorry, the Umbrel is short on memory right now, so I could not load my brain. Try again in a minute.";
+    if (reason === "no-ollama") return TYRONE_PREFIX + "I can't reach the local AI (Ollama) on the Umbrel, so I can't answer right now.";
+    if (reason === "no-model") return TYRONE_PREFIX + "Tyrone needs a model: a small one (about 2 to 4 GB, like qwen3:4b-instruct) has to be downloaded in the Ollama app first.";
+    return TYRONE_PREFIX + "Sorry, I could not reach the local AI on the Umbrel. Try again in a minute.";
+  }
+  async function warm() {
+    const st = await status();
+    if (!st.ollama || !st.model) return { ok: false, reason: st.ollama ? "no-model" : "no-ollama" };
+    if (Date.now() - warmAt < 6e4) return { ok: true, warm: true, model: st.model };
+    warmAt = Date.now();
+    try {
+      await call("/api/generate", { model: st.model, prompt: "", keep_alive: "5m", stream: false }, 12e4);
+      return { ok: true, warm: true, model: st.model };
+    } catch (error) {
+      const reason = reasonFor(error);
+      console.error("tyrone warm-up failed:", reason, String(error?.message || error).slice(0, 200));
+      return { ok: false, reason };
+    }
+  }
+  const line = [];
+  let pumping = false;
+  function queuedCount() {
+    return line.length;
+  }
+  function enqueue(input) {
+    if (line.length >= 3 && pumping) {
+      return Promise.resolve({ ok: false, full: true, text: TYRONE_PREFIX + "I have a few questions in line already. Ask me again in a minute." });
+    }
+    return new Promise((resolve) => {
+      line.push({ input, resolve });
+      void pump();
+    });
+  }
+  async function pump() {
+    if (pumping) return;
+    pumping = true;
+    while (line.length) {
+      const item = line.shift();
+      try {
+        item.resolve(await ask(item.input));
+      } catch (error) {
+        item.resolve({ ok: false, text: failureText(reasonFor(error)) });
+      }
+    }
+    pumping = false;
+  }
+  function handleMemory(command) {
+    if (command.act === "remember") {
+      const saved = memory.add(command.fact, "said");
+      if (saved.reason === "sensitive") return { ok: true, text: TYRONE_PREFIX + "I am not keeping that one. Passwords, addresses, money, and account details stay out of my memory." };
+      if (!saved.ok) return { ok: true, text: TYRONE_PREFIX + "That was too short for me to remember." };
+      if (saved.duplicate) return { ok: true, text: TYRONE_PREFIX + "Already in my memory: " + saved.fact };
+      return { ok: true, text: TYRONE_PREFIX + "Got it. I will remember that " + saved.fact + "." };
+    }
+    const gone = memory.forget(command.fact);
+    if (!gone.removed) return { ok: true, text: TYRONE_PREFIX + "I do not have that in my memory." };
+    return { ok: true, text: TYRONE_PREFIX + "Done. I forgot that." };
+  }
+  async function learnFrom(question, context) {
+    if (!memory || !memory.shouldLearn()) return;
+    const st = await status();
+    if (!st.ollama || !st.model) return;
+    const ctx = cleanMessages(context);
+    if (!ctx.length) return;
+    try {
+      const out = await call("/api/chat", {
+        model: st.model,
+        stream: false,
+        keep_alive: "5m",
+        think: false,
+        options: { num_ctx: 2048, num_predict: 40, temperature: 0.2 },
+        messages: [
+          { role: "system", content: "Extract at most one durable fun fact about Justin or Matt from the chat. Reply with the fact only, or NONE. Do not include passwords, addresses, money, or account details." },
+          { role: "user", content: ctx.map((m) => m.who + ": " + m.text).join("\n").slice(0, 1500) + "\nQuestion: " + String(question || "").slice(0, 300) }
+        ]
+      }, 6e4);
+      const fact = stripTyronePrefix(String(out?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim());
+      if (!fact || /^none\b/i.test(fact) || fact.length > 180) return;
+      memory.add(fact, "learned");
+    } catch (error) {
+      console.error("tyrone memory learn failed:", String(error?.message || error).slice(0, 140));
+    }
+  }
+  function startJob(id, input) {
+    const key = typeof id === "string" && /^[0-9a-f]{64}$/.test(id) ? id : "";
+    if (key && jobs.has(key)) {
+      const existing = jobs.get(key);
+      return { ok: true, pending: existing.state === "pending", job: key, duplicate: true, ...existing.state === "done" ? existing.result : {} };
+    }
+    const jobId = key || "j" + Math.random().toString(16).slice(2) + Date.now().toString(16);
+    const ahead = line.length + (pumping ? 1 : 0);
+    const job = { state: "pending", result: null, at: Date.now(), ahead };
+    jobs.set(jobId, job);
+    void enqueue(input).then((result) => {
+      job.state = "done";
+      job.result = result;
+    }).catch((error) => {
+      const reason = reasonFor(error);
+      console.error("tyrone job failed:", reason);
+      job.state = "done";
+      job.result = { ok: false, reason, text: failureText(reason) };
+    });
+    for (const [k, v] of jobs) if (Date.now() - v.at > 15 * 60 * 1e3) jobs.delete(k);
+    return { ok: true, pending: true, job: jobId, duplicate: false, ahead: job.ahead || 0 };
+  }
+  function jobResult(id) {
+    const job = jobs.get(String(id || ""));
+    if (!job) return { ok: false, missing: true };
+    if (job.state !== "done") return { ok: true, pending: true, ahead: job.ahead || 0, waiting: line.length };
+    return { ok: true, pending: false, ...job.result };
+  }
+  async function ask({ question, context, mouth, notes }) {
     busy = true;
     try {
+      const command = memory ? memoryCommandSafe(question) : null;
+      if (command) return handleMemory(command);
       const st = await status();
-      if (!st.ollama) return { ok: false, noOllama: true, text: TYRONE_PREFIX + "I can't find the local AI (Ollama) on this Umbrel, so I can't answer here." };
-      if (!st.model) return { ok: false, noModel: true, text: TYRONE_PREFIX + "Tyrone needs a model: a small one (about 2 to 4 GB, like qwen3:4b-instruct) has to be downloaded in the Ollama app first." };
+      if (!st.ollama) {
+        console.error("tyrone: Ollama unreachable");
+        return { ok: false, noOllama: true, reason: "no-ollama", text: failureText("no-ollama") };
+      }
+      if (!st.model) {
+        console.error("tyrone: no small model");
+        return { ok: false, noModel: true, reason: "no-model", text: failureText("no-model") };
+      }
       const messages = [{ role: "system", content: systemPrompt(mouth === "clean" ? "clean" : "salty") }];
       const ctx = cleanMessages(context);
+      const lastReplies = ctx.filter((m) => m.who === "Tyrone" || (m.text.startsWith(TYRONE_PREFIX) || m.text.startsWith(TYRONE_PREFIX_OLD))).slice(-2);
+      if (lastReplies.length) messages.push({ role: "system", content: "Your last replies, do not start the next one the same way:\n" + lastReplies.map((m) => m.text.replace(TYRONE_PREFIX, "").replace(TYRONE_PREFIX_OLD, "")).join("\n") });
       if (ctx.length) messages.push({ role: "system", content: "Recent chat:\n" + ctx.map((m) => m.who + ": " + m.text).join("\n") });
+      if (typeof notes === "string" && notes.trim()) messages.push({ role: "system", content: "Tyrone notes (saved on the Umbrel):\n" + notes.trim().slice(0, 1200) });
+      const remembered = memory ? memory.forQuestion(question) : "";
+      if (remembered) messages.push({ role: "system", content: "Things you remember about Justin and Matt:\n" + remembered });
+      if (lookup) {
+        try {
+          const found = await lookup(question, notes);
+          if (found) messages.push({ role: "system", content: "Setlist lookup (use this date in the answer):\n" + found });
+        } catch {
+        }
+      }
       messages.push({ role: "user", content: String(question || "").replace(/@tyrone/gi, "").trim().slice(0, 1e3) || "Hello Tyrone!" });
       let out;
       try {
@@ -647,31 +933,298 @@ function createTyrone({ ollamaUrl = process.env.EYES_OLLAMA_URL || "http://ollam
           model: st.model,
           messages,
           stream: false,
-          keep_alive: "30s",
+          keep_alive: "5m",
           think: false,
-          options: { num_ctx: 2048, num_predict: 160, temperature: 0.7 }
+          options: { num_ctx: 2048, num_predict: 120, temperature: 0.9, repeat_penalty: 1.15 }
         }, timeoutMs);
       } catch (error) {
-        if (error?.name === "AbortError") return { ok: false, timeout: true, text: TYRONE_PREFIX + "Sorry, that took me too long. Try asking again in a simpler way." };
-        return { ok: false, text: TYRONE_PREFIX + "Sorry, my brain hiccuped. Try again in a minute." };
+        const reason = reasonFor(error);
+        console.error("tyrone answer failed:", reason, String(error?.message || error).slice(0, 200));
+        return { ok: false, timeout: reason === "timeout", reason, text: failureText(reason) };
       }
-      let text = String(out?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+      let text = stripTyronePrefix(String(out?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim());
       if (!text) return { ok: false, text: TYRONE_PREFIX + "Hmm, I couldn't come up with anything. Try asking another way." };
       if (text.length > 700) text = text.slice(0, 700).trim() + "\u2026";
+      void learnFrom(question, context);
       return { ok: true, model: st.model, text: TYRONE_PREFIX + text };
     } finally {
       busy = false;
     }
   }
-  return { status, ask, get busy() {
+  return { status, ask: enqueue, warm, startJob, jobResult, queuedCount, get busy() {
     return busy;
   } };
 }
 
+// server/tyrone-notes.mjs
+import { existsSync as existsSync2, readFileSync as readFileSync2, renameSync as renameSync2, writeFileSync as writeFileSync2, chmodSync as chmodSync2 } from "node:fs";
+import { join as join2 } from "node:path";
+var MAX_BANDS = 6;
+function cleanBand(value) {
+  return String(value || "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+}
+function setlistFromText(text) {
+  const raw = String(text || "").replace(/<[^>]+>/g, "\n").replace(/&amp;/g, "&");
+  const lines = raw.split(/\n+/).map((l) => l.replace(/^\s*\d+[.)]\s*/, "").trim()).filter(Boolean);
+  const songs = lines.filter((l) => l.length > 1 && l.length < 60 && !/https?:|source:|recorded|taper|lineage/i.test(l));
+  if (songs.length < 4) return [];
+  return songs.slice(0, 18);
+}
+function createNotes(dataDir, { fetchImpl = fetch, now = () => /* @__PURE__ */ new Date() } = {}) {
+  const file = join2(dataDir, "tyrone-notes.json");
+  let data = { v: 1, bands: {}, notes: [], updatedAt: 0, lastNight: "" };
+  try {
+    if (existsSync2(file)) {
+      const parsed = JSON.parse(readFileSync2(file, "utf8"));
+      if (parsed && parsed.v === 1) data = { ...data, ...parsed };
+    }
+  } catch {
+  }
+  function save() {
+    try {
+      const tmp = file + ".tmp";
+      writeFileSync2(tmp, JSON.stringify(data), { mode: 384 });
+      chmodSync2(tmp, 384);
+      renameSync2(tmp, file);
+    } catch (error) {
+      console.error("tyrone notes save failed:", String(error?.message || error).slice(0, 160));
+    }
+  }
+  function bump(band, n = 1) {
+    const name = cleanBand(band);
+    if (name.length < 2) return;
+    const key = name.toLowerCase();
+    const prev = data.bands[key] || { name, count: 0 };
+    prev.count += n;
+    prev.name = name;
+    data.bands[key] = prev;
+  }
+  function setBands(list) {
+    for (const item of list.slice(0, 20)) {
+      if (typeof item === "string") bump(item, 1);
+      else if (item && typeof item === "object") bump(item.name, Math.max(1, Math.min(20, Number(item.count) || 1)));
+    }
+    save();
+  }
+  function topBands() {
+    return Object.values(data.bands).sort((a, b) => b.count - a.count).slice(0, MAX_BANDS).map((b) => b.name);
+  }
+  async function archiveSetlist(identifier) {
+    if (!/^[A-Za-z0-9._-]{3,100}$/.test(identifier || "")) return [];
+    try {
+      const res = await fetchImpl("https://archive.org/metadata/" + identifier, { signal: AbortSignal.timeout(15e3) });
+      if (!res.ok) return [];
+      const json = await res.json();
+      const desc = json?.metadata?.description;
+      return setlistFromText(Array.isArray(desc) ? desc.join("\n") : desc);
+    } catch {
+      return [];
+    }
+  }
+  let refreshing = null;
+  async function refresh() {
+    if (refreshing) return refreshing;
+    refreshing = (async () => {
+      const bands = topBands();
+      const notes = [];
+      for (const band of bands) {
+        try {
+          const result = await runSearch({ text: band, band }, { fetchImpl });
+          const rows = (result?.results || []).filter((r) => r.date || r.year);
+          rows.sort((a, b) => String(b.date || b.year || "").localeCompare(String(a.date || a.year || "")));
+          const shows = rows.slice(0, 4).map((r) => ({
+            title: String(r.title || "").slice(0, 120),
+            date: r.date || (r.year ? String(r.year) : ""),
+            source: r.source || "",
+            id: r.play?.type === "archive" ? r.play.id : ""
+          }));
+          let setlist = [];
+          const archive = shows.find((s) => s.id);
+          if (archive) setlist = await archiveSetlist(archive.id);
+          notes.push({ band, shows, setlist, setlistShow: archive?.date || "" });
+        } catch (error) {
+          console.error("tyrone notes band failed:", band, String(error?.message || error).slice(0, 120));
+        }
+      }
+      data.notes = notes;
+      data.updatedAt = Date.now();
+      save();
+      return summary();
+    })().finally(() => {
+      refreshing = null;
+    });
+    return refreshing;
+  }
+  function summary() {
+    return { ok: true, updatedAt: data.updatedAt, bands: topBands(), notes: data.notes };
+  }
+  function forQuestion(question) {
+    const q = String(question || "").toLowerCase();
+    const words = q.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+    const hits = [];
+    for (const note of data.notes || []) {
+      const band = String(note.band || "").toLowerCase();
+      const bandWords = band.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+      const match = band && (q.includes(band) || bandWords.some((w) => words.includes(w)));
+      if (!match) continue;
+      const shows = (note.shows || []).map((s) => (s.date ? s.date + ": " : "") + s.title).join("; ");
+      let line = note.band + " newest shows: " + (shows || "none saved");
+      if (note.setlist?.length) line += ". Setlist" + (note.setlistShow ? " (" + note.setlistShow + ")" : "") + ": " + note.setlist.join(", ");
+      hits.push(line);
+    }
+    return hits.slice(0, 3).join("\n").slice(0, 1200);
+  }
+  function nightKey(d) {
+    return d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate();
+  }
+  function start() {
+    const tick = () => {
+      const d = now();
+      if (d.getHours() !== 3) return;
+      const key = nightKey(d);
+      if (data.lastNight === key) return;
+      data.lastNight = key;
+      save();
+      void refresh();
+    };
+    const timer = setInterval(tick, 10 * 60 * 1e3);
+    timer.unref?.();
+    if (!data.updatedAt && topBands().length) void refresh();
+  }
+  return { setBands, refresh, summary, forQuestion, start, bumpSearch: (q) => {
+    bump(q, 1);
+    save();
+  } };
+}
+
+// server/tyrone-setlist.mjs
+function normSong(text) {
+  return String(text || "").toLowerCase().replace(/\/\//g, " ").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function looksLikeSetlistQuestion(question) {
+  const q = String(question || "");
+  return /\b(last time|last played|when did|when was|setlist|played)\b/i.test(q) && /\b(play|played|setlist|song)\b/i.test(q);
+}
+function songFromQuestion(question) {
+  const q = String(question || "").replace(/@tyrone/ig, " ").replace(/[?!.]+$/g, "").trim();
+  const m = q.match(/played\s+(.+)$/i) || q.match(/setlist(?:\s+for)?\s+(.+)$/i);
+  if (!m) return "";
+  return m[1].replace(/\b(live|last night|recently)\b/ig, "").replace(/["']/g, "").trim().slice(0, 80);
+}
+function bandFromQuestion(question) {
+  const q = String(question || "").toLowerCase();
+  if (/\bgoose\b/.test(q)) return "goose";
+  if (/\bphish\b/.test(q)) return "phish";
+  if (/umphrey/.test(q)) return "umphreys";
+  return "";
+}
+async function gooseLastPlayed(song, fetchImpl) {
+  const songsRes = await fetchImpl("https://elgoose.net/api/v2/songs.json", { signal: AbortSignal.timeout(12e3) });
+  if (!songsRes.ok) return "";
+  const songs = await songsRes.json();
+  const want = normSong(song);
+  if (want.length < 3) return "";
+  const list = Array.isArray(songs?.data) ? songs.data : [];
+  const hit = list.find((s) => normSong(s.name) === want) || list.find((s) => normSong(s.name).includes(want) || want.includes(normSong(s.name)));
+  if (!hit?.slug) return "";
+  const url = "https://elgoose.net/api/v2/setlists/slug/" + encodeURIComponent(hit.slug) + ".json?order_by=showdate&direction=desc&limit=1";
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(12e3) });
+  if (!res.ok) return "";
+  const json = await res.json();
+  const row = Array.isArray(json?.data) ? json.data[0] : null;
+  if (!row?.showdate) return "";
+  const where = [row.venuename, row.city, row.state].filter(Boolean).join(", ");
+  return "Goose last played " + (row.songname || hit.name) + " on " + row.showdate + (where ? " at " + where : "") + ". Source: elgoose.net.";
+}
+function notesSongHit(question, notesText) {
+  const song = normSong(songFromQuestion(question));
+  if (!song || song.length < 3 || !notesText) return "";
+  const lines = String(notesText).split(/\n/);
+  for (const line of lines) {
+    if (!/setlist/i.test(line)) continue;
+    if (!normSong(line).includes(song)) continue;
+    const date = (line.match(/Setlist\s*\(([^)]+)\)/i) || [])[1] || "";
+    return "From Tyrone notes: " + line.trim().slice(0, 300) + (date ? " The setlist date is " + date + "." : "");
+  }
+  return "";
+}
+async function lookupSetlist(question, { fetchImpl = fetch, notesText = "", setlistKey = "", phishKey = "" } = {}) {
+  if (!looksLikeSetlistQuestion(question)) return "";
+  const song = songFromQuestion(question);
+  const band = bandFromQuestion(question);
+  if (band === "phish" && song && phishKey) {
+    try {
+      const hit = await phishLastPlayed(song, phishKey, fetchImpl);
+      if (hit) return hit;
+    } catch (error) {
+      console.error("tyrone phish lookup failed:", String(error?.message || error).slice(0, 140));
+    }
+  }
+  if (song && setlistKey && !(band === "phish" && phishKey)) {
+    try {
+      const hit = await setlistFmLastPlayed(question, song, setlistKey, fetchImpl);
+      if (hit) return hit;
+    } catch (error) {
+      console.error("tyrone setlist.fm lookup failed:", String(error?.message || error).slice(0, 140));
+    }
+  }
+  if (band === "goose" && song) {
+    try {
+      const hit = await gooseLastPlayed(song, fetchImpl);
+      if (hit) return hit;
+    } catch (error) {
+      console.error("tyrone setlist lookup failed:", String(error?.message || error).slice(0, 140));
+    }
+  }
+  return notesSongHit(question, notesText);
+}
+async function phishLastPlayed(song, key, fetchImpl) {
+  const songsRes = await fetchImpl("https://api.phish.net/v5/songs.json", { headers: { "X-API-KEY": key }, signal: AbortSignal.timeout(12e3) });
+  if (!songsRes.ok) return "";
+  const songs = await songsRes.json();
+  const want = normSong(song);
+  const list = Array.isArray(songs?.data) ? songs.data : [];
+  const hit = list.find((row2) => normSong(row2.song || row2.name) === want) || list.find((row2) => {
+    const name = normSong(row2.song || row2.name);
+    return name && (name.includes(want) || want.includes(name));
+  });
+  const slug = hit?.slug;
+  if (!slug) return "";
+  const res = await fetchImpl("https://api.phish.net/v5/setlists/slug/" + encodeURIComponent(slug) + ".json?order_by=showdate&direction=desc&limit=1", { headers: { "X-API-KEY": key }, signal: AbortSignal.timeout(12e3) });
+  if (!res.ok) return "";
+  const json = await res.json();
+  const row = Array.isArray(json?.data) ? json.data[0] : null;
+  if (!row?.showdate) return "";
+  const where = [row.venuename, row.city, row.state].filter(Boolean).join(", ");
+  return "Phish last played " + (row.song || hit.song || song) + " on " + row.showdate + (where ? " at " + where : "") + ". Source: phish.net.";
+}
+function artistFromQuestion(question) {
+  const q = String(question || "").replace(/@tyrone/ig, " ");
+  const m = q.match(/\b(?:did|does|has|have)?\s*([A-Z][A-Za-z0-9'&. ]{1,40}?)\s+(?:play|played)\b/);
+  if (m) return m[1].replace(/^(when|was|the|last|time)\s+/i, "").trim();
+  return "";
+}
+async function setlistFmLastPlayed(question, song, key, fetchImpl) {
+  const artist = artistFromQuestion(question);
+  if (!artist || artist.length < 2) return "";
+  const url = "https://api.setlist.fm/rest/1.0/search/setlists?artistName=" + encodeURIComponent(artist) + "&songName=" + encodeURIComponent(song) + "&p=1";
+  const res = await fetchImpl(url, { headers: { "x-api-key": key, Accept: "application/json" }, signal: AbortSignal.timeout(12e3) });
+  if (!res.ok) return "";
+  const json = await res.json();
+  const rows = Array.isArray(json?.setlist) ? json.setlist : [];
+  const row = rows[0];
+  if (!row?.eventDate) return "";
+  const parts = String(row.eventDate).split("-");
+  const date = parts.length === 3 ? parts[2] + "-" + parts[1] + "-" + parts[0] : row.eventDate;
+  const venue = row.venue || {};
+  const where = [venue.name, venue.city?.name, venue.city?.state].filter(Boolean).join(", ");
+  return artist + " last played " + song + " on " + date + (where ? " at " + where : "") + ". Source: setlist.fm.";
+}
+
 // server/media-core.mjs
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, readFileSync as readFileSync3, renameSync as renameSync3, statSync, statfsSync, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join3 } from "node:path";
 var MAX_UPLOAD = 10 * 1024 * 1024 * 1024;
 var MAX_AGE_MS = 24 * 60 * 60 * 1e3;
 var SWEEP_EVERY_MS = 30 * 60 * 1e3;
@@ -699,19 +1252,19 @@ function guessType(name, type) {
   return ext && EXT_TYPE[ext] ? EXT_TYPE[ext] : "";
 }
 function createMediaStore(dataDir, { now = () => Date.now(), freeBytes, maxAgeMs = MAX_AGE_MS } = {}) {
-  const dir = join(dataDir, "uploads");
-  const indexFile = join(dir, "index.json");
+  const dir = join3(dataDir, "uploads");
+  const indexFile = join3(dir, "index.json");
   const tickets = /* @__PURE__ */ new Map();
   let index = {};
   try {
-    index = JSON.parse(readFileSync(indexFile, "utf8")) || {};
+    index = JSON.parse(readFileSync3(indexFile, "utf8")) || {};
   } catch {
     index = {};
   }
   const save = () => {
     mkdirSync(dir, { recursive: true, mode: 448 });
-    writeFileSync(indexFile + ".tmp", JSON.stringify(index), { mode: 384 });
-    renameSync(indexFile + ".tmp", indexFile);
+    writeFileSync3(indexFile + ".tmp", JSON.stringify(index), { mode: 384 });
+    renameSync3(indexFile + ".tmp", indexFile);
   };
   const free = () => {
     if (freeBytes) return freeBytes();
@@ -724,7 +1277,7 @@ function createMediaStore(dataDir, { now = () => Date.now(), freeBytes, maxAgeMs
     }
   };
   const total = () => Object.values(index).reduce((sum, item) => sum + item.size, 0);
-  const fileOf = (id) => join(dir, id + "." + index[id].ext);
+  const fileOf = (id) => join3(dir, id + "." + index[id].ext);
   return {
     ticket(owner, input) {
       const size = Number(input?.size);
@@ -750,7 +1303,7 @@ function createMediaStore(dataDir, { now = () => Date.now(), freeBytes, maxAgeMs
       if (Number.isFinite(declared) && declared !== t.size) return { ok: false, status: 400, error: "size does not match" };
       mkdirSync(dir, { recursive: true, mode: 448 });
       const ext = TYPES[t.type];
-      const part = join(dir, t.id + ".part");
+      const part = join3(dir, t.id + ".part");
       const out = createWriteStream(part, { mode: 384 });
       let got = 0;
       let tooBig = false;
@@ -773,7 +1326,7 @@ function createMediaStore(dataDir, { now = () => Date.now(), freeBytes, maxAgeMs
         }
         return { ok: false, status: 400, error: tooBig ? "file bigger than announced" : "upload did not finish" };
       }
-      renameSync(part, join(dir, t.id + "." + ext));
+      renameSync3(part, join3(dir, t.id + "." + ext));
       index[t.id] = { owner: t.owner, name: t.name, type: t.type, ext, size: t.size, at: now() };
       save();
       return { ok: true, id: t.id };
@@ -825,9 +1378,9 @@ function createMediaStore(dataDir, { now = () => Date.now(), freeBytes, maxAgeMs
         if (!m) continue;
         if (index[m[1]] && name !== m[1] + ".part") continue;
         try {
-          const info = lstatSync(join(dir, name));
+          const info = lstatSync(join3(dir, name));
           if (!info.isFile() || info.mtimeMs > cutoff) continue;
-          unlinkSync(join(dir, name));
+          unlinkSync(join3(dir, name));
           removed += 1;
         } catch {
         }
@@ -896,27 +1449,27 @@ function createMediaStore(dataDir, { now = () => Date.now(), freeBytes, maxAgeMs
 
 // server/photo-core.mjs
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { createReadStream as createReadStream2, createWriteStream as createWriteStream2, existsSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync as renameSync2, statSync as statSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join2 } from "node:path";
+import { createReadStream as createReadStream2, createWriteStream as createWriteStream2, existsSync as existsSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync4, renameSync as renameSync4, statSync as statSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join4 } from "node:path";
 var MAX_PHOTO_BYTES = 22e5;
 var PHOTO_ID = /^[0-9a-f]{32}$/;
 function createPhotoStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {}) {
-  const dir = join2(dataDir, "photos");
-  const indexFile = join2(dir, "index.json");
+  const dir = join4(dataDir, "photos");
+  const indexFile = join4(dir, "index.json");
   const tickets = /* @__PURE__ */ new Map();
   let index = {};
   try {
-    index = JSON.parse(readFileSync2(indexFile, "utf8")) || {};
+    index = JSON.parse(readFileSync4(indexFile, "utf8")) || {};
   } catch {
     index = {};
   }
   const save = () => {
     mkdirSync2(dir, { recursive: true });
     const tmp = indexFile + ".tmp";
-    writeFileSync2(tmp, JSON.stringify(index), { mode: 384 });
-    renameSync2(tmp, indexFile);
+    writeFileSync4(tmp, JSON.stringify(index), { mode: 384 });
+    renameSync4(tmp, indexFile);
   };
-  const filePath = (id) => join2(dir, id + ".enc");
+  const filePath = (id) => join4(dir, id + ".enc");
   return {
     ticket(owner, input) {
       const size = Number(input?.size);
@@ -971,7 +1524,7 @@ function createPhotoStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {}
               return;
             }
             try {
-              renameSync2(tmp, filePath(t.id));
+              renameSync4(tmp, filePath(t.id));
               index[t.id] = { owner: t.owner, size: received, at: now() };
               save();
               resolve({ ok: true, id: t.id, size: received });
@@ -989,7 +1542,7 @@ function createPhotoStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {}
         return;
       }
       const p = filePath(id);
-      if (!existsSync(p)) {
+      if (!existsSync3(p)) {
         res.writeHead(404, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "not found" }));
         return;
@@ -1033,27 +1586,27 @@ function createPhotoStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {}
 
 // server/file-core.mjs
 import { randomBytes as randomBytes4 } from "node:crypto";
-import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join3 } from "node:path";
+import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync5, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join5 } from "node:path";
 var MAX_FILE_BYTES = 525e5;
 var FILE_ID = /^[0-9a-f]{32}$/;
 function createFileStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {}) {
-  const dir = join3(dataDir, "files");
-  const indexFile = join3(dir, "index.json");
+  const dir = join5(dataDir, "files");
+  const indexFile = join5(dir, "index.json");
   const tickets = /* @__PURE__ */ new Map();
   let index = {};
   try {
-    index = JSON.parse(readFileSync3(indexFile, "utf8")) || {};
+    index = JSON.parse(readFileSync5(indexFile, "utf8")) || {};
   } catch {
     index = {};
   }
   const save = () => {
     mkdirSync3(dir, { recursive: true });
     const tmp = indexFile + ".tmp";
-    writeFileSync3(tmp, JSON.stringify(index), { mode: 384 });
-    renameSync3(tmp, indexFile);
+    writeFileSync5(tmp, JSON.stringify(index), { mode: 384 });
+    renameSync5(tmp, indexFile);
   };
-  const filePath = (id) => join3(dir, id + ".enc");
+  const filePath = (id) => join5(dir, id + ".enc");
   return {
     ticket(owner, input) {
       const size = Number(input?.size);
@@ -1108,7 +1661,7 @@ function createFileStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {})
               return;
             }
             try {
-              renameSync3(tmp, filePath(t.id));
+              renameSync5(tmp, filePath(t.id));
               index[t.id] = { owner: t.owner, size: received, at: now() };
               save();
               resolve({ ok: true, id: t.id, size: received });
@@ -1126,7 +1679,7 @@ function createFileStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {})
         return;
       }
       const p = filePath(id);
-      if (!existsSync2(p)) {
+      if (!existsSync4(p)) {
         res.writeHead(404, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "not found" }));
         return;
@@ -1169,8 +1722,8 @@ function createFileStore(dataDir, { now = () => Date.now(), maxAgeMs = 0 } = {})
 }
 
 // server/songfacts-core.mjs
-import { chmodSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync4, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join4 } from "node:path";
+import { chmodSync as chmodSync3, existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync6, renameSync as renameSync6, unlinkSync as unlinkSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { join as join6 } from "node:path";
 var SETLIST_BASE = "https://api.setlist.fm/rest/1.0";
 var MB_BASE = "https://musicbrainz.org/ws/2";
 var MB_USER_AGENT = "JamBandBoyBand/2.3.0 (https://github.com/yourdadyourmom8013/Party-App)";
@@ -1307,13 +1860,13 @@ function createSongFactsService({
   mbMinIntervalMs = 1050,
   maxPages = 5
 } = {}) {
-  const keyFile = join4(dataDir, "setlist-key.json");
-  const cacheFile = join4(dataDir, "songfacts-cache.json");
+  const keyFile = join6(dataDir, "setlist-key.json");
+  const cacheFile = join6(dataDir, "songfacts-cache.json");
   const memCache = /* @__PURE__ */ new Map();
   let mbLastAt = 0;
   function loadDiskCache() {
     try {
-      const raw = JSON.parse(readFileSync4(cacheFile, "utf8"));
+      const raw = JSON.parse(readFileSync6(cacheFile, "utf8"));
       if (raw && typeof raw === "object") {
         const now = Date.now();
         for (const [k, v] of Object.entries(raw)) {
@@ -1337,8 +1890,8 @@ function createSongFactsService({
         }
       }
       const tmp = cacheFile + ".tmp";
-      writeFileSync4(tmp, JSON.stringify(obj), { mode: 384 });
-      renameSync4(tmp, cacheFile);
+      writeFileSync6(tmp, JSON.stringify(obj), { mode: 384 });
+      renameSync6(tmp, cacheFile);
     } catch {
     }
   }
@@ -1357,7 +1910,7 @@ function createSongFactsService({
   }
   function readApiKey() {
     try {
-      const parsed = JSON.parse(readFileSync4(keyFile, "utf8"));
+      const parsed = JSON.parse(readFileSync6(keyFile, "utf8"));
       return typeof parsed?.apiKey === "string" ? parsed.apiKey.trim() : "";
     } catch {
       return "";
@@ -1375,14 +1928,14 @@ function createSongFactsService({
     }
     mkdirSync4(dataDir, { recursive: true });
     const tmp = keyFile + ".tmp";
-    writeFileSync4(tmp, JSON.stringify({ apiKey: k, savedAt: Date.now() }), { mode: 384 });
-    chmodSync(tmp, 384);
-    renameSync4(tmp, keyFile);
+    writeFileSync6(tmp, JSON.stringify({ apiKey: k, savedAt: Date.now() }), { mode: 384 });
+    chmodSync3(tmp, 384);
+    renameSync6(tmp, keyFile);
     return { ok: true, ...keyStatus() };
   }
   function clearApiKey() {
     try {
-      if (existsSync3(keyFile)) unlinkSync4(keyFile);
+      if (existsSync5(keyFile)) unlinkSync4(keyFile);
     } catch {
     }
     return { ok: true, configured: false, last4: "" };
@@ -1542,8 +2095,8 @@ function createSongFactsService({
 }
 
 // server/caretaker-core.mjs
-import { existsSync as existsSync4, readFileSync as readFileSync5, renameSync as renameSync5, writeFileSync as writeFileSync5, chmodSync as chmodSync2 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync7, renameSync as renameSync7, writeFileSync as writeFileSync7, chmodSync as chmodSync4 } from "node:fs";
+import { join as join7 } from "node:path";
 var MAX_INCIDENTS = 40;
 var ALERT_GAP_MS = 30 * 60 * 1e3;
 var ALERT_MAX_PER_DAY = 6;
@@ -1551,11 +2104,11 @@ function redact(text) {
   return String(text ?? "").replace(/\b(?:https?|wss?|rtmps?):\/\/\S+/gi, "[link removed]").replace(/\b(username|password|token|key|auth)=([^&\s]+)/gi, "$1=[removed]").replace(/\b[0-9a-f]{32,}\b/gi, "[removed]").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300);
 }
 function createCaretakerLog(dataDir, { now = () => Date.now() } = {}) {
-  const file = join5(dataDir, "caretaker.json");
+  const file = join7(dataDir, "caretaker.json");
   let data = { v: 1, owner: "", incidents: [], alerts: [], needsYou: {} };
   try {
-    if (existsSync4(file)) {
-      const parsed = JSON.parse(readFileSync5(file, "utf8"));
+    if (existsSync6(file)) {
+      const parsed = JSON.parse(readFileSync7(file, "utf8"));
       if (parsed && parsed.v === 1 && Array.isArray(parsed.incidents)) data = { ...data, ...parsed };
     }
   } catch {
@@ -1563,9 +2116,9 @@ function createCaretakerLog(dataDir, { now = () => Date.now() } = {}) {
   function save() {
     try {
       const tmp = file + ".tmp";
-      writeFileSync5(tmp, JSON.stringify(data), { mode: 384 });
-      chmodSync2(tmp, 384);
-      renameSync5(tmp, file);
+      writeFileSync7(tmp, JSON.stringify(data), { mode: 384 });
+      chmodSync4(tmp, 384);
+      renameSync7(tmp, file);
     } catch {
     }
   }
@@ -1740,8 +2293,8 @@ function createHealthLoop({
 
 // server/stuck-guard.mjs
 import { Worker } from "node:worker_threads";
-import { writeFileSync as writeFileSync6, existsSync as existsSync5, unlinkSync as unlinkSync5 } from "node:fs";
-import { join as join6 } from "node:path";
+import { writeFileSync as writeFileSync8, existsSync as existsSync7, unlinkSync as unlinkSync5 } from "node:fs";
+import { join as join8 } from "node:path";
 var WORKER_CODE = [
   "const { parentPort, workerData } = require('node:worker_threads');",
   "const { writeFileSync } = require('node:fs');",
@@ -1756,7 +2309,7 @@ var WORKER_CODE = [
   "}, 5000);"
 ].join("\n");
 function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
-  const marker = join6(dataDir, "caretaker-" + name + "-restart.json");
+  const marker = join8(dataDir, "caretaker-" + name + "-restart.json");
   let worker;
   try {
     worker = new Worker(WORKER_CODE, { eval: true, workerData: { staleMs, marker } });
@@ -1783,7 +2336,7 @@ function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
     /** Returns true once if the previous run was ended by the guard. */
     tookMarker() {
       try {
-        if (!existsSync5(marker)) return false;
+        if (!existsSync7(marker)) return false;
         unlinkSync5(marker);
         return true;
       } catch {
@@ -1796,7 +2349,7 @@ function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
     },
     writeMarker() {
       try {
-        writeFileSync6(marker, "{}");
+        writeFileSync8(marker, "{}");
       } catch {
       }
     }
@@ -1806,7 +2359,7 @@ function startStuckGuard({ dataDir, name, staleMs = 9e4, beatMs = 5e3 }) {
 // server/push-core.mjs
 import { createHash } from "node:crypto";
 
-// node_modules/@noble/hashes/utils.js
+// ../../boyband-340/src/node_modules/@noble/hashes/utils.js
 /*! noble-hashes - MIT License (c) 2022 Paul Miller (paulmillr.com) */
 function isBytes(a) {
   return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
@@ -1933,7 +2486,7 @@ var oidNist = (suffix) => ({
   oid: Uint8Array.from([6, 9, 96, 134, 72, 1, 101, 3, 4, 2, suffix])
 });
 
-// node_modules/@noble/hashes/_md.js
+// ../../boyband-340/src/node_modules/@noble/hashes/_md.js
 function Chi(a, b, c) {
   return a & b ^ ~a & c;
 }
@@ -2046,7 +2599,7 @@ var SHA256_IV = /* @__PURE__ */ Uint32Array.from([
   1541459225
 ]);
 
-// node_modules/@noble/hashes/sha2.js
+// ../../boyband-340/src/node_modules/@noble/hashes/sha2.js
 var SHA256_K = /* @__PURE__ */ Uint32Array.from([
   1116352408,
   1899447441,
@@ -2196,7 +2749,7 @@ var sha256 = /* @__PURE__ */ createHasher(
   /* @__PURE__ */ oidNist(1)
 );
 
-// node_modules/@noble/curves/utils.js
+// ../../boyband-340/src/node_modules/@noble/curves/utils.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
 var _0n = /* @__PURE__ */ BigInt(0);
 var _1n = /* @__PURE__ */ BigInt(1);
@@ -2284,7 +2837,7 @@ function memoized(fn) {
   };
 }
 
-// node_modules/@noble/curves/abstract/modular.js
+// ../../boyband-340/src/node_modules/@noble/curves/abstract/modular.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
 var _0n2 = /* @__PURE__ */ BigInt(0);
 var _1n2 = /* @__PURE__ */ BigInt(1);
@@ -2671,7 +3224,7 @@ function mapHashToField(key, fieldOrder, isLE = false) {
   return isLE ? numberToBytesLE(reduced, fieldLen) : numberToBytesBE(reduced, fieldLen);
 }
 
-// node_modules/@noble/curves/abstract/curve.js
+// ../../boyband-340/src/node_modules/@noble/curves/abstract/curve.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
 var _0n3 = /* @__PURE__ */ BigInt(0);
 var _1n3 = /* @__PURE__ */ BigInt(1);
@@ -2905,7 +3458,7 @@ function createKeygen(randomSecretKey, getPublicKey2) {
   };
 }
 
-// node_modules/@noble/curves/abstract/weierstrass.js
+// ../../boyband-340/src/node_modules/@noble/curves/abstract/weierstrass.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
 var divNearest = (num2, den) => (num2 + (num2 >= 0 ? den : -den) / _2n2) / den;
 function _splitEndoScalar(k, basis, n) {
@@ -3368,7 +3921,7 @@ function getWLengths(Fp, Fn) {
   };
 }
 
-// node_modules/@noble/curves/secp256k1.js
+// ../../boyband-340/src/node_modules/@noble/curves/secp256k1.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
 var secp256k1_CURVE = {
   p: BigInt("0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f"),
@@ -3521,7 +4074,7 @@ var schnorr = /* @__PURE__ */ (() => {
   };
 })();
 
-// node_modules/nostr-tools/lib/esm/pure.js
+// ../../boyband-340/src/node_modules/nostr-tools/lib/esm/pure.js
 var utf8Decoder = new TextDecoder("utf-8");
 var utf8Encoder = new TextEncoder();
 function isHex32(input) {
@@ -3766,18 +4319,59 @@ function startPushServer({
   const sweepTimer = setInterval(runSweep, mediaOptions.sweepEveryMs || SWEEP_EVERY_MS);
   sweepTimer.unref?.();
   const searchSent = /* @__PURE__ */ new Map();
-  const tyrone = createTyrone();
-  const keyFile = join7(dataDir, "vapid.json");
+  const memory = createMemory(dataDir);
+  function readJsonKey(name) {
+    try {
+      const parsed = JSON.parse(readFileSync8(join9(dataDir, name), "utf8"));
+      return typeof parsed?.apiKey === "string" ? parsed.apiKey.trim() : "";
+    } catch {
+      return "";
+    }
+  }
+  function phishKeyStatus() {
+    const k = readJsonKey("phish-key.json");
+    if (!k) return { configured: false, last4: "" };
+    return { configured: true, last4: k.length >= 4 ? k.slice(-4) : "****" };
+  }
+  function savePhishKey(raw) {
+    const k = String(raw || "").trim();
+    if (!k || k.length < 8 || k.length > 128 || /\s/.test(k)) return { ok: false, error: "That does not look like a valid phish.net API key." };
+    mkdirSync5(dataDir, { recursive: true });
+    const file = join9(dataDir, "phish-key.json");
+    const tmp = file + ".tmp";
+    writeFileSync9(tmp, JSON.stringify({ apiKey: k, savedAt: Date.now() }), { mode: 384 });
+    chmodSync5(tmp, 384);
+    renameSync8(tmp, file);
+    return { ok: true, ...phishKeyStatus() };
+  }
+  function clearPhishKey() {
+    try {
+      writeFileSync9(join9(dataDir, "phish-key.json"), "{}", { mode: 384 });
+    } catch {
+    }
+    return { ok: true, ...phishKeyStatus() };
+  }
+  const tyrone = createTyrone({
+    memory,
+    lookup: (question, notesText) => lookupSetlist(question, {
+      notesText: typeof notesText === "string" ? notesText : "",
+      setlistKey: readJsonKey("setlist-key.json"),
+      phishKey: readJsonKey("phish-key.json")
+    })
+  });
+  const notes = createNotes(dataDir);
+  notes.start();
+  const keyFile = join9(dataDir, "vapid.json");
   let subsLocked = false;
-  const subsFile = join7(dataDir, "subscriptions.json");
+  const subsFile = join9(dataDir, "subscriptions.json");
   function save(file, value) {
     if (file === subsFile && subsLocked) return false;
     try {
       mkdirSync5(dataDir, { recursive: true });
       const temp = `${file}.tmp`;
-      writeFileSync7(temp, JSON.stringify(value), { mode: 384 });
-      chmodSync3(temp, 384);
-      renameSync6(temp, file);
+      writeFileSync9(temp, JSON.stringify(value), { mode: 384 });
+      chmodSync5(temp, 384);
+      renameSync8(temp, file);
       writable = true;
       return true;
     } catch {
@@ -3789,7 +4383,7 @@ function startPushServer({
   function load(file) {
     let text;
     try {
-      text = readFileSync6(file, "utf8");
+      text = readFileSync8(file, "utf8");
     } catch (error) {
       if (error.code === "ENOENT") return { missing: true };
       return { unreadable: true };
@@ -3808,7 +4402,7 @@ function startPushServer({
     log("warning: the saved notification key exists but could not be read; using a temporary key and NOT changing the saved file");
   } else if (jwk && jwk.crv === "P-256" && jwk.d) {
     try {
-      chmodSync3(keyFile, 384);
+      chmodSync5(keyFile, 384);
     } catch {
     }
   } else if (!keyLoad.missing) {
@@ -4003,7 +4597,7 @@ function startPushServer({
         return;
       }
       if (path !== "/push/caretaker" && path !== "/push/caretaker-owner") {
-        if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/tyrone", "/push/tyrone-status", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
+        if (!["/push/subscribe", "/push/unsubscribe", "/push/notify", "/push/presence", "/push/test", "/push/status", "/push/rumble-id", "/push/search", "/push/archive-files", "/push/tyrone", "/push/tyrone-status", "/push/tyrone-result", "/push/tyrone-warm", "/push/tyrone-notes", "/push/tyrone-notes-refresh", "/push/tyrone-memory", "/push/tyrone-memory-delete", "/push/tyrone-memory-clear", "/push/tyrone-memory-auto", "/push/phish-key", "/push/upload-ticket", "/push/uploads", "/push/upload-delete", "/push/upload-clear", "/push/photo-ticket", "/push/file-ticket", "/push/setlist-key", "/push/songfacts-band", "/push/songfacts-facts"].includes(path)) {
           reply(res, 404, { error: "not found" });
           return;
         }
@@ -4066,12 +4660,32 @@ function startPushServer({
         reply(res, result.ok ? 200 : 400, result.ok ? { id: result.id } : { error: result.error });
         return;
       }
+      if (path === "/push/tyrone-warm") {
+        reply(res, 200, await tyrone.warm());
+        return;
+      }
+      if (path === "/push/tyrone-result") {
+        reply(res, 200, tyrone.jobResult(typeof input.job === "string" ? input.job : ""));
+        return;
+      }
+      if (path === "/push/tyrone-notes" || path === "/push/tyrone-notes-refresh") {
+        const bands = Array.isArray(input.bands) ? input.bands : [];
+        if (bands.length) notes.setBands(bands);
+        if (path === "/push/tyrone-notes-refresh") await notes.refresh();
+        reply(res, 200, notes.summary());
+        return;
+      }
       if (path === "/push/tyrone" || path === "/push/tyrone-status") {
         if (path === "/push/tyrone-status") {
           reply(res, 200, await tyrone.status());
           return;
         }
-        const result = await tyrone.ask({ question: typeof input.question === "string" ? input.question : "", context: input.context, mouth: input.mouth === "clean" ? "clean" : "salty" });
+        const askInput = { question: typeof input.question === "string" ? input.question : "", context: input.context, mouth: input.mouth === "clean" ? "clean" : "salty", notes: notes.forQuestion(typeof input.question === "string" ? input.question : "") };
+        if (input.async === true) {
+          reply(res, 200, tyrone.startJob(typeof input.id === "string" ? input.id : "", askInput));
+          return;
+        }
+        const result = await tyrone.ask(askInput);
         reply(res, 200, result);
         return;
       }
@@ -4083,6 +4697,10 @@ function startPushServer({
         }
         searchSent.set(me, now);
         const result = await runSearch(input, { fetchImpl, bases: searchBases });
+        try {
+          notes.bumpSearch(typeof input?.text === "string" ? input.text : input?.band || "");
+        } catch {
+        }
         reply(res, result.ok ? 200 : 400, result);
         return;
       }
@@ -4105,7 +4723,36 @@ function startPushServer({
         reply(res, result.ok ? 200 : 400, result);
         return;
       }
+      if (path === "/push/tyrone-memory" || path === "/push/tyrone-memory-delete" || path === "/push/tyrone-memory-clear" || path === "/push/tyrone-memory-auto") {
+        if (path === "/push/tyrone-memory-delete") reply(res, 200, memory.removeId(typeof input.id === "string" ? input.id : ""));
+        else if (path === "/push/tyrone-memory-clear") reply(res, 200, memory.clear());
+        else if (path === "/push/tyrone-memory-auto") reply(res, 200, memory.setAuto(input.on !== false));
+        else reply(res, 200, memory.summary());
+        return;
+      }
+      if (path === "/push/phish-key") {
+        const owner = caretaker.owner();
+        if (owner && owner !== me) {
+          reply(res, 403, { ok: false, error: "Only the owner can change this key." });
+          return;
+        }
+        const act = typeof input.action === "string" ? input.action : "status";
+        if (act === "set") {
+          const result = savePhishKey(input.apiKey);
+          reply(res, result.ok ? 200 : 400, result);
+        } else if (act === "clear") reply(res, 200, clearPhishKey());
+        else reply(res, 200, { ok: true, ...phishKeyStatus() });
+        return;
+      }
       if (path === "/push/setlist-key") {
+        {
+          const owner = caretaker.owner();
+          const act0 = typeof input.action === "string" ? input.action : "status";
+          if ((act0 === "set" || act0 === "clear") && owner && owner !== me) {
+            reply(res, 403, { ok: false, error: "Only the owner can change this key." });
+            return;
+          }
+        }
         const act = typeof input.action === "string" ? input.action : "status";
         if (act === "set") {
           const result = songFacts.saveApiKey(input.apiKey);
@@ -4250,7 +4897,7 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
     [uid, gid] = runAs.split(":").map(Number);
     if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid === 0) throw new Error("EYES_PUSH_RUN_AS must be a non-root uid:gid");
     attempt("create the data folder", () => mkdirSync5(dataDir, { recursive: true }));
-    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join7(dataDir, name))]) {
+    for (const path of [dataDir, ...["vapid.json", "subscriptions.json"].map((name) => join9(dataDir, name))]) {
       const info = owned(path);
       if (!info || info.link) continue;
       if (info.uid !== uid || info.gid !== gid) attempt(`give ${path === dataDir ? "the data folder" : "a data file"} to uid ${uid}`, () => lchownSync(path, uid, gid));
@@ -4261,14 +4908,14 @@ function dropPrivileges(dataDir, runAs = process.env.EYES_PUSH_RUN_AS || "1000:1
     if (process.getuid() === 0) warn("still running as root");
   }
   const me = typeof process.getuid === "function" ? process.getuid() : null;
-  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join7(dataDir, name), 384])]) {
+  for (const [path, mode] of [[dataDir, 448], ...["vapid.json", "subscriptions.json"].map((name) => [join9(dataDir, name), 384])]) {
     const info = owned(path);
     if (!info || info.link) continue;
     if (me !== null && info.uid !== me) {
       warn("a data file belongs to another user; leaving its permissions alone");
       continue;
     }
-    attempt("set private permissions", () => chmodSync3(path, mode));
+    attempt("set private permissions", () => chmodSync5(path, mode));
   }
   if (!isRoot) return "not-root";
   return process.getuid() === 0 ? "root" : "dropped";
