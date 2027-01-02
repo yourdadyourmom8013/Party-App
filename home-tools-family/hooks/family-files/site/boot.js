@@ -6,7 +6,7 @@
    Reload = forget the saved copies of the app's own files (never your family data) and load fresh. */
 (function () {
   'use strict';
-  var WANT = '0.18.0';
+  var WANT = '0.18.1';
   var meta = document.querySelector('meta[name=family-version]');
   var pageVersion = meta ? meta.getAttribute('content') : null;
   var LS = window.localStorage;
